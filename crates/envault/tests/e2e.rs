@@ -1,0 +1,696 @@
+//! User journeys on the built binary, with a real terminal and a socket-activated daemon.
+
+use std::{
+    env, fs,
+    io::{Read, Write},
+    os::unix::fs::PermissionsExt,
+    path::{Path, PathBuf},
+    process::{Child, Command, Output, Stdio},
+    thread,
+    time::{Duration, Instant},
+};
+
+const ENVAULT: &str = env!("CARGO_BIN_EXE_envault");
+
+/// Stands in for zenity, pinentry and pkcheck: records the question, then waits for an answer.
+const DESKTOP_TOOL: &str = r#"#!/bin/sh
+tool=$(basename "$0")
+{ echo "$tool $*"; [ "$tool" != pinentry ] || cat; } > "$HOME/$tool.new"
+mv "$HOME/$tool.new" "$HOME/$tool.asked"
+until mv "$HOME/$tool.answer" "$HOME/$tool.taken" 2>/dev/null; do sleep 0.02; done
+answer=$(cat "$HOME/$tool.taken")
+case $tool:$answer in
+  zenity:deny) exit "$ZENITY_CANCEL" ;;
+  zenity:close) exit "$ZENITY_ESC" ;;
+  pinentry:*) echo "OK"; echo "D $answer"; echo "OK" ;;
+  *) echo "fake problem" >&2; exit "$answer" ;;
+esac
+"#;
+
+struct Lab {
+    home: PathBuf,
+    daemon: Child,
+}
+
+impl Lab {
+    fn new(name: &str) -> Self {
+        let home = env::temp_dir().join(format!("envault-{name}-{}", std::process::id()));
+        fs::create_dir_all(home.join(".local/share/envault")).unwrap();
+        fs::create_dir(home.join("bin")).unwrap();
+        for tool in ["zenity", "pinentry", "pkcheck"] {
+            let path = home.join("bin").join(tool);
+            fs::write(&path, DESKTOP_TOOL).unwrap();
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let daemon = Self::listen(&home);
+        Self { home, daemon }
+    }
+
+    /// The copy in `bin/`, if a test made one, so that the daemon finds the app next to itself.
+    fn program(home: &Path) -> PathBuf {
+        let copy = home.join("bin/envault");
+        if copy.exists() { copy } else { ENVAULT.into() }
+    }
+
+    /// systemd-socket-activate becomes the daemon at the first connection.
+    fn listen(home: &Path) -> Child {
+        let socket = home.join(".local/share/envault/envault.sock");
+        let _ = fs::remove_file(&socket);
+        let child = Command::new("systemd-socket-activate")
+            .arg("-E")
+            .arg(format!("HOME={}", home.display()))
+            .arg("-E")
+            .arg(format!("PATH={}/bin:/usr/bin:/bin", home.display()))
+            .arg("-l")
+            .arg(&socket)
+            .arg(Self::program(home))
+            .arg("_daemon")
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let start = Instant::now();
+        while !socket.exists() {
+            assert!(start.elapsed() < Duration::from_secs(10), "no socket");
+            thread::sleep(Duration::from_millis(20));
+        }
+        child
+    }
+
+    fn kill_daemon(&mut self) {
+        self.daemon.kill().unwrap();
+        self.daemon.wait().unwrap();
+        self.daemon = Self::listen(&self.home);
+    }
+
+    fn vault(&self) -> PathBuf {
+        self.home.join(".local/share/envault/vault.age")
+    }
+
+    fn command(&self, program: &str) -> Command {
+        let mut command = Command::new(program);
+        command
+            .env("HOME", &self.home)
+            .env(
+                "ENVAULT_SOCKET",
+                self.home.join(".local/share/envault/envault.sock"),
+            )
+            .current_dir(&self.home);
+        command
+    }
+
+    /// Runs without a terminal, as an agent does.
+    fn piped(&self, arguments: &str) -> Output {
+        self.command(ENVAULT)
+            .args(arguments.split(' '))
+            .stdin(Stdio::null())
+            .output()
+            .unwrap()
+    }
+
+    /// Starts `envault run` without a terminal.
+    fn run(&self, script: &str) -> Child {
+        self.run_with(&[], script)
+    }
+
+    fn run_with(&self, secrets: &[&str], script: &str) -> Child {
+        self.command(ENVAULT)
+            .arg("run")
+            .args(secrets.iter().flat_map(|secret| ["-s", secret]))
+            .args(["--", "sh", "-c", script])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap()
+    }
+
+    /// Waits for the question of a desktop tool, answers it and returns the question.
+    fn answer(&self, tool: &str, answer: &str) -> String {
+        let asked = self.home.join(format!("{tool}.asked"));
+        let start = Instant::now();
+        while !asked.exists() {
+            assert!(start.elapsed() < Duration::from_secs(20), "no {tool}");
+            thread::sleep(Duration::from_millis(20));
+        }
+        let question = fs::read_to_string(&asked).unwrap();
+        fs::remove_file(&asked).unwrap();
+        let ready = self.home.join(format!("{tool}.ready"));
+        fs::write(&ready, answer).unwrap();
+        fs::rename(ready, self.home.join(format!("{tool}.answer"))).unwrap();
+        question
+    }
+
+    fn import(&self) {
+        fs::write(self.home.join(".env"), "TOKEN=sk_test_fake\nPORT=80\n").unwrap();
+        self.succeeds("import .env --as shop", &["pass", "pass"]);
+    }
+
+    fn list(&self) -> String {
+        String::from_utf8(self.piped("list").stdout).unwrap()
+    }
+
+    /// Runs in a terminal and types one answer at each prompt.
+    fn typed(&self, arguments: &str, answers: &[&str]) -> (i32, String) {
+        let mut child = self
+            .command("script")
+            .args(["-qec", &format!("{ENVAULT} {arguments}"), "/dev/null"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut keyboard = child.stdin.take().unwrap();
+        let mut screen = child.stdout.take().unwrap();
+        let mut answers = answers.iter();
+        let mut text = Vec::new();
+        let mut byte = [0];
+        while screen.read(&mut byte).unwrap() == 1 {
+            text.push(byte[0]);
+            if text.ends_with(b": ")
+                && let Some(answer) = answers.next()
+            {
+                // The prompt appears just before the terminal stops echoing.
+                thread::sleep(Duration::from_millis(100));
+                writeln!(keyboard, "{answer}").unwrap();
+            }
+        }
+        let code = child.wait().unwrap().code().unwrap();
+        (code, String::from_utf8(text).unwrap())
+    }
+
+    fn succeeds(&self, arguments: &str, answers: &[&str]) -> String {
+        let (code, screen) = self.typed(arguments, answers);
+        assert_eq!(code, 0, "{arguments}: {screen}");
+        screen
+    }
+}
+
+impl Drop for Lab {
+    fn drop(&mut self) {
+        let _ = self.daemon.kill();
+        let _ = self.daemon.wait();
+        let _ = fs::remove_dir_all(&self.home);
+    }
+}
+
+#[test]
+fn secrets_survive_a_killed_daemon() {
+    let mut lab = Lab::new("kill");
+    let screen = lab.succeeds("set shop/KEY", &["sk_fake", "pass", "pass"]);
+    assert!(!screen.contains("sk_fake"), "{screen}");
+    assert_eq!(lab.list(), "shop/KEY  always\n");
+    let mode = fs::metadata(lab.vault()).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o600);
+
+    lab.kill_daemon();
+    let locked = lab.piped("list");
+    assert_eq!(locked.status.code(), Some(78));
+    assert!(String::from_utf8_lossy(&locked.stderr).contains("the vault is locked"));
+    assert_eq!(lab.typed("unlock", &["wrong"]).0, 77);
+    lab.succeeds("unlock", &["pass"]);
+
+    let other_sandbox = lab
+        .command(ENVAULT)
+        .arg("list")
+        .env("XDG_RUNTIME_DIR", "/nonexistent")
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert_eq!(other_sandbox.stdout, b"shop/KEY  always\n");
+}
+
+#[test]
+fn a_backup_brings_a_deleted_vault_back() {
+    let lab = Lab::new("backup");
+    lab.succeeds("set shop/KEY", &["sk_fake", "pass", "pass"]);
+    lab.succeeds("backup copy.age", &[]);
+    fs::remove_file(lab.vault()).unwrap();
+    lab.succeeds("restore copy.age", &["pass"]);
+    assert!(lab.succeeds("status", &[]).contains("vault: locked"));
+    assert!(lab.succeeds("show shop/KEY", &["pass"]).contains("sk_fake"));
+
+    let vault = fs::read(lab.vault()).unwrap();
+    let mut damaged = vault.clone();
+    *damaged.last_mut().unwrap() ^= 1;
+    fs::write(lab.home.join("damaged.age"), damaged).unwrap();
+    let (code, screen) = lab.typed("restore damaged.age", &["pass"]);
+    assert_eq!(code, 78, "{screen}");
+    assert_eq!(fs::read(lab.vault()).unwrap(), vault);
+    assert_eq!(lab.list(), "shop/KEY  always\n");
+}
+
+#[test]
+fn only_the_password_reveals_replaces_or_deletes() {
+    let lab = Lab::new("password");
+    lab.succeeds("set shop/KEY", &["first", "pass", "pass"]);
+    lab.succeeds("set shop/OTHER", &["other"]);
+    for (command, answers) in [
+        ("show shop/KEY", &["wrong"] as &[&str]),
+        ("set shop/KEY", &["second", "wrong"]),
+        ("remove shop/KEY", &["wrong"]),
+        ("mode shop/KEY never", &["wrong"]),
+        ("password", &["wrong"]),
+    ] {
+        assert_eq!(lab.typed(command, answers).0, 77, "{command}");
+    }
+    lab.succeeds("password", &["pass", "pass2", "pass2"]);
+    lab.succeeds("remove shop/OTHER", &["pass2"]);
+    assert_eq!(lab.list(), "shop/KEY  always\n");
+    assert!(lab.succeeds("show shop/KEY", &["pass2"]).contains("first"));
+
+    let mut changed = fs::read(lab.vault()).unwrap();
+    changed.push(b'x');
+    fs::write(lab.vault(), &changed).unwrap();
+    assert_eq!(lab.typed("set shop/NEW", &["value"]).0, 78);
+    assert_eq!(fs::read(lab.vault()).unwrap(), changed);
+    assert_eq!(lab.piped("list").status.code(), Some(78));
+}
+
+fn finish(run: Child) -> (i32, String, String) {
+    let output = run.wait_with_output().unwrap();
+    (
+        output.status.code().unwrap(),
+        String::from_utf8(output.stdout).unwrap(),
+        String::from_utf8(output.stderr).unwrap(),
+    )
+}
+
+#[test]
+fn an_allowed_command_gets_its_secrets_and_piped_output_is_masked() {
+    let lab = Lab::new("run");
+    lab.import();
+    let manifest = fs::read_to_string(lab.home.join("envault.toml")).unwrap();
+    assert_eq!(
+        manifest,
+        "secrets = [\n    \"shop/TOKEN\",\n    \"shop/PORT\",\n]\n"
+    );
+
+    let script = "echo $TOKEN $PORT; echo $TOKEN >&2; [ $TOKEN = sk_test_fake ] && exit 5";
+    let mut run = lab.run(script);
+    thread::sleep(Duration::from_millis(500));
+    assert!(run.try_wait().unwrap().is_none(), "did not wait");
+    let question = lab.answer("zenity", "0").replace(" \n", " ");
+    for part in [
+        "--width=420",
+        "<b>Secrets (2)</b>\nTOKEN &lt;- shop/TOKEN\nPORT &lt;- shop/PORT\n\n<b>Folder</b>\n~\n\n<b>Command</b>\n<span",
+        "echo $TOKEN &gt;&amp;2;",
+        "--ok-label=Allow --cancel-label=Deny",
+    ] {
+        assert!(question.contains(part), "{question}");
+    }
+    // zenity gives the button of this option the Enter key.
+    assert!(!question.contains("--default-cancel"), "{question}");
+    let (code, output, errors) = finish(run);
+    assert_eq!((code, output.as_str()), (5, "*** 80\n"));
+    assert!(errors.ends_with("***\n"), "{errors}");
+
+    lab.succeeds("mode shop/PORT never", &["pass"]);
+    lab.succeeds("mode shop/TOKEN once", &["pass"]);
+    let run = lab.run("true");
+    let question = lab.answer("zenity", "0");
+    assert!(
+        question.contains("(1)</b>\nTOKEN &lt;- shop/TOKEN\n"),
+        "{question}"
+    );
+    assert_eq!(finish(run).0, 0);
+    assert_eq!(finish(lab.run("exit 3")).0, 3);
+    lab.succeeds("approve --revoke shop/TOKEN", &[]);
+    let run = lab.run("true");
+    lab.answer("zenity", "close");
+    assert_eq!(finish(run).0, 77);
+}
+
+#[test]
+fn a_denied_command_stays_denied_until_the_terminal_allows_it() {
+    let lab = Lab::new("deny");
+    lab.import();
+    let run = lab.run("echo ran");
+    lab.answer("zenity", "deny");
+    assert_eq!(finish(run).0, 77);
+    let (code, output, errors) = finish(lab.run("echo ran"));
+    assert_eq!((code, output.as_str()), (77, ""), "{errors}");
+
+    assert!(lab.succeeds("approve", &["y"]).contains("Denied before."));
+    assert_eq!(finish(lab.run("echo ran")).1, "ran\n");
+
+    let run = lab.run("echo ran");
+    // The exit code of zenity without a display.
+    lab.answer("zenity", "1");
+    lab.succeeds("approve", &["y"]);
+    let (code, output, _) = finish(run);
+    assert_eq!((code, output.as_str()), (0, "ran\n"));
+
+    let run = lab.run("echo revoked");
+    lab.answer("zenity", "deny");
+    assert_eq!(finish(run).0, 77);
+    lab.succeeds("approve", &["y"]);
+    let approvals = lab.succeeds("approve --list", &[]);
+    let both = "with TOKEN <- shop/TOKEN, PORT <- shop/PORT";
+    assert!(approvals.contains(both), "{approvals}");
+    lab.succeeds("approve --revoke shop/TOKEN", &[]);
+    let run = lab.run("echo revoked");
+    lab.answer("zenity", "deny");
+    assert_eq!(finish(run).0, 77);
+}
+
+#[test]
+fn a_changed_secret_ends_a_late_allow() {
+    let lab = Lab::new("changed");
+    lab.import();
+    let allow_late = |script| {
+        let run = lab.run(script);
+        lab.answer("zenity", "deny");
+        assert_eq!(finish(run).0, 77);
+        lab.succeeds("approve", &["y"]);
+    };
+    let asks_again = |script| {
+        let run = lab.run(script);
+        let question = lab.answer("zenity", "0");
+        assert!(question.contains("TOKEN &lt;- shop/TOKEN"), "{question}");
+        assert_eq!(finish(run).0, 0);
+    };
+
+    allow_late("echo removed");
+    lab.succeeds("remove shop/TOKEN", &["pass"]);
+    lab.succeeds("set shop/TOKEN", &["sk_test_new"]);
+    asks_again("echo removed");
+
+    allow_late("echo mode");
+    lab.succeeds("mode shop/TOKEN once", &["pass"]);
+    asks_again("echo mode");
+
+    allow_late("echo replaced");
+    lab.succeeds("set shop/TOKEN", &["sk_test_other", "pass"]);
+    asks_again("echo replaced");
+}
+
+#[test]
+fn a_locked_vault_opens_after_allow_and_the_password() {
+    let lab = Lab::new("locked");
+    lab.import();
+    lab.succeeds("lock", &[]);
+    let run = lab.run("echo ran");
+    lab.answer("zenity", "0");
+    assert!(!lab.answer("pinentry", "wrong").contains("SETERROR"));
+    assert!(lab.answer("pinentry", "pass").contains("SETERROR"));
+    assert_eq!(finish(run).1, "ran\n");
+
+    // The lock ends the approval of TOKEN after the question that left it out.
+    lab.succeeds("mode shop/TOKEN once", &["pass"]);
+    let run = lab.run("echo first");
+    lab.answer("zenity", "0");
+    assert_eq!(finish(run).0, 0);
+    let run = lab.run("echo second");
+    let asked = lab.home.join("zenity.asked");
+    while !asked.exists() {
+        thread::sleep(Duration::from_millis(20));
+    }
+    lab.succeeds("lock", &[]);
+    assert!(!lab.answer("zenity", "0").contains("shop/TOKEN"));
+    lab.answer("pinentry", "pass");
+    let both = "TOKEN &lt;- shop/TOKEN\nPORT &lt;- shop/PORT";
+    assert!(lab.answer("zenity", "0").contains(both));
+    assert_eq!(finish(run).1, "second\n");
+
+    lab.succeeds("remove shop/PORT", &["pass"]);
+    let (code, _, errors) = finish(lab.run("echo ran"));
+    assert_eq!(code, 78);
+    assert!(errors.contains("shop/PORT is not in the vault"), "{errors}");
+}
+
+#[test]
+fn the_password_setting_lets_only_polkit_allow() {
+    let lab = Lab::new("polkit");
+    lab.import();
+    assert_eq!(lab.typed("config approval password", &["wrong"]).0, 77);
+    let screen = lab.succeeds("config approval password", &["pass"]);
+    // The hint depends on whether this machine has the policy file.
+    let policy = "/usr/share/polkit-1/actions/io.github.thanhbinh1905.envault.policy";
+    let is_installed = Path::new(policy).exists();
+    let install = "sudo install -m 644";
+    assert_eq!(screen.contains(install), !is_installed, "{screen}");
+
+    let run = lab.run("echo ran");
+    let question = lab.answer("pkcheck", "0");
+    for part in [
+        "Secrets (2)\nTOKEN <- shop/TOKEN\nPORT <- shop/PORT",
+        "Folder\n~\n",
+        "echo ran",
+    ] {
+        assert!(question.contains(part), "{question}");
+    }
+    assert_eq!(finish(run).1, "ran\n");
+
+    for refused in ["1", "3"] {
+        let script = format!("echo {refused}");
+        let run = lab.run(&script);
+        lab.answer("pkcheck", refused);
+        assert_eq!(finish(run).0, 77);
+    }
+    for unavailable in ["2", "127"] {
+        let run = lab.run("echo unavailable");
+        lab.answer("pkcheck", unavailable);
+        let (code, output, errors) = finish(run);
+        assert_eq!((code, output.as_str()), (77, ""));
+        assert!(errors.contains("polkit cannot ask"), "{errors}");
+        assert_eq!(errors.contains(install), !is_installed, "{errors}");
+    }
+
+    let approved = thread::scope(|scope| {
+        let terminal = scope.spawn(|| lab.typed("approve", &["y"]));
+        lab.answer("pkcheck", "3");
+        terminal.join().unwrap()
+    });
+    assert_eq!(approved.0, 77, "{}", approved.1);
+    assert!(!lab.home.join("zenity.asked").exists());
+}
+
+#[test]
+fn a_run_names_its_secrets_and_their_variables() {
+    let lab = Lab::new("names");
+    let screen = lab.succeeds("set COOKIE", &["", "one", "pass", "pass"]);
+    assert!(screen.contains("Prefix (Enter = default): "), "{screen}");
+    assert!(screen.contains("Stored default/COOKIE."), "{screen}");
+    let screen = lab.succeeds("set COOKIE", &["acme/prod", "two"]);
+    assert!(screen.contains("Stored acme/prod/COOKIE."), "{screen}");
+    let screen = lab.succeeds("set acme/stg/COOKIE", &["three"]);
+    assert!(!screen.contains("Prefix"), "{screen}");
+    let mut piped = lab.command(ENVAULT);
+    piped.args(["set", "PIPED", "--stdin"]);
+    let mut piped = piped.stdin(Stdio::piped()).spawn().unwrap();
+    piped.stdin.take().unwrap().write_all(b"four").unwrap();
+    assert!(piped.wait().unwrap().success());
+    assert!(lab.list().contains("default/PIPED"));
+
+    lab.succeeds("mode acme/prod/COOKIE once", &["pass"]);
+    let run = lab.run_with(&["COOKIE=acme/prod/COOKIE"], "echo $COOKIE");
+    let question = lab.answer("zenity", "0");
+    assert!(question.contains("\nCOOKIE &lt;- acme/prod/COOKIE\n"));
+    assert_eq!(finish(run).1, "two\n");
+    assert_eq!(finish(lab.run_with(&["acme/prod/COOKIE"], "true")).0, 0);
+
+    // The Allow above was for another variable.
+    let manifest = "secrets = [\"SESSION=acme/prod/COOKIE\", \"COOKIE\"]";
+    fs::write(lab.home.join("envault.toml"), manifest).unwrap();
+    let run = lab.run("echo $SESSION $COOKIE");
+    let question = lab.answer("zenity", "0");
+    let both = "\nSESSION &lt;- acme/prod/COOKIE\nCOOKIE &lt;- default/COOKIE\n";
+    assert!(question.contains(both), "{question}");
+    assert_eq!(finish(run).1, "two one\n");
+
+    let twice = ["acme/prod/COOKIE", "acme/stg/COOKIE"];
+    let (code, output, errors) = finish(lab.run_with(&twice, "echo ran"));
+    assert_eq!((code, output.as_str()), (78, ""));
+    assert!(errors.contains("COOKIE would be set twice"), "{errors}");
+    let manifest = "secrets = [\"acme/prod/COOKIE\", \"COOKIE=PIPED\"]";
+    fs::write(lab.home.join("envault.toml"), manifest).unwrap();
+    let (code, output, _) = finish(lab.run("echo ran"));
+    assert_eq!((code, output.as_str()), (78, ""));
+}
+
+#[test]
+fn a_whole_prefix_covers_only_the_names_that_were_allowed() {
+    let lab = Lab::new("prefix");
+    lab.succeeds("set acme/A", &["one", "pass", "pass"]);
+    lab.succeeds("set acme/prod/DEEP", &["deep"]);
+    lab.succeeds("mode acme/A once", &["pass"]);
+    let script = "echo $A $B $DEEP";
+    let start = || lab.run_with(&["acme/*"], script);
+
+    let run = start();
+    assert!(
+        lab.answer("zenity", "0")
+            .contains("(1)</b>\nA &lt;- acme/A\n")
+    );
+    assert_eq!(finish(run).1, "one\n");
+    assert_eq!(finish(start()).1, "one\n");
+    lab.succeeds("set acme/B", &["two"]);
+    let run = start();
+    assert!(
+        lab.answer("zenity", "deny")
+            .contains("(1)</b>\nB &lt;- acme/B\n")
+    );
+    assert_eq!(finish(run).0, 77);
+
+    // No client received this Allow, and C is newer than it.
+    lab.succeeds("approve", &["y"]);
+    lab.succeeds("set acme/C", &["three"]);
+    let run = start();
+    assert!(
+        lab.answer("zenity", "0")
+            .contains("B &lt;- acme/B\nC &lt;- acme/C\n")
+    );
+    assert_eq!(finish(run).1, "one two\n");
+
+    // A locked vault hides the names, so the password comes before the question.
+    lab.succeeds("lock", &[]);
+    let run = start();
+    assert!(lab.answer("pinentry", "pass").contains("acme/*"));
+    let all = "(3)</b>\nA &lt;- acme/A\nB &lt;- acme/B\nC &lt;- acme/C\n";
+    assert!(lab.answer("zenity", "0").contains(all));
+    assert_eq!(finish(run).1, "one two\n");
+
+    for refused in [
+        &["none/*"] as &[&str],
+        &["X=acme/*"],
+        &["acme/*", "A=acme/prod/DEEP"],
+    ] {
+        let (code, output, errors) = finish(lab.run_with(refused, "echo ran"));
+        assert_eq!((code, output.as_str()), (78, ""), "{errors}");
+    }
+}
+
+#[test]
+fn an_app_popup_that_ends_without_an_answer_allows_nothing() {
+    let mut lab = Lab::new("popup");
+    lab.import();
+    let app = lab.home.join("bin/envault-gui");
+    fs::copy(ENVAULT, lab.home.join("bin/envault")).unwrap();
+    fs::write(&app, "#!/bin/sh\necho \"$*\" >> \"$HOME/app.asked\"\n").unwrap();
+    fs::set_permissions(&app, fs::Permissions::from_mode(0o755)).unwrap();
+    lab.kill_daemon();
+    lab.succeeds("config popup app", &["pass"]);
+
+    let run = lab.run("echo $PORT");
+    lab.answer("zenity", "0");
+    assert_eq!(finish(run).0, 0);
+    let asked = fs::read_to_string(lab.home.join("app.asked")).unwrap();
+    assert_eq!(asked.lines().count(), 1, "{asked}");
+    assert!(asked.starts_with("--ask "), "{asked}");
+
+    fs::remove_file(&app).unwrap();
+    let run = lab.run("echo again $PORT");
+    lab.answer("zenity", "deny");
+    assert_eq!(finish(run).0, 77);
+}
+
+#[test]
+fn an_agent_uses_only_the_axi_commands() {
+    let lab = Lab::new("axi");
+    let axi = |arguments: &str| {
+        let output = lab.piped(&format!("axi {arguments}"));
+        assert!(output.stderr.is_empty(), "{output:?}");
+        let text = String::from_utf8(output.stdout).unwrap();
+        (output.status.code().unwrap(), text)
+    };
+    let run = |script: &str| {
+        let mut run = lab.command(ENVAULT);
+        run.args(["axi", "run", "-s", "shop/TOKEN", "--", "sh", "-c", script])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        run.spawn().unwrap()
+    };
+    let (code, text) = axi("list");
+    assert_eq!(code, 78);
+    assert!(text.starts_with("error: there is no vault yet."), "{text}");
+    lab.import();
+
+    let (code, text) = axi("list");
+    let rows = "vault: unlocked\nsecrets[2]{name,mode}:\n  shop/PORT,always\n  shop/TOKEN,always\n\
+                help[1]: Run `envault axi run -s";
+    assert_eq!(code, 0);
+    assert!(text.starts_with(rows), "{text}");
+
+    let script = "echo $TOKEN; echo problem >&2; [ $TOKEN = sk_test_fake ] && exit 5";
+    let allowed = run(script);
+    lab.answer("zenity", "0");
+    let (code, output, errors) = finish(allowed);
+    assert_eq!((code, output.as_str()), (5, "***\n"));
+    assert!(errors.starts_with("waiting: "), "{errors}");
+    assert!(errors.ends_with("\nproblem\n"), "{errors}");
+
+    let denied = run("echo ran");
+    lab.answer("zenity", "deny");
+    let (code, output, _) = finish(denied);
+    assert_eq!(code, 77);
+    assert!(output.starts_with("error: \"denied. "), "{output}");
+    assert!(
+        output.contains("\nhelp[1]: \"Stop and ask the User."),
+        "{output}"
+    );
+
+    lab.succeeds("lock", &[]);
+    let (code, text) = axi("list");
+    assert_eq!(code, 78);
+    let locked = "vault: locked\nerror: the locked vault hides the secret names\nhelp[2]: ";
+    assert!(text.starts_with(locked), "{text}");
+    let unlocks = run("echo $TOKEN");
+    lab.answer("zenity", "0");
+    lab.answer("pinentry", "pass");
+    assert_eq!(finish(unlocks).1, "***\n");
+
+    lab.succeeds("mode shop/TOKEN never", &["pass"]);
+    let screen = lab.succeeds("axi run -s shop/TOKEN -- printenv TOKEN", &[]);
+    assert_eq!(screen, "***\r\n");
+
+    let (code, text) = axi("list --all");
+    assert_eq!(code, 2);
+    let refused =
+        "error: unexpected argument '--all' found\nhelp[1]: \"Usage: `envault axi list`\"\n";
+    assert_eq!(text, refused);
+}
+
+#[test]
+fn axi_setup_keeps_the_other_settings_and_repairs_its_own_path() {
+    let lab = Lab::new("setup");
+    let setup = || {
+        let mut command = lab.command(ENVAULT);
+        for variable in ["CLAUDE_CONFIG_DIR", "CODEX_HOME", "XDG_CONFIG_HOME"] {
+            command.env_remove(variable);
+        }
+        let output = command.args(["axi", "setup"]).output().unwrap();
+        let text = String::from_utf8(output.stdout).unwrap();
+        (output.status.code().unwrap(), text)
+    };
+    let (code, text) = setup();
+    assert_eq!(code, 1);
+    assert!(text.starts_with("error: "), "{text}");
+
+    let claude = lab.home.join(".claude/settings.json");
+    let codex = lab.home.join(".codex/hooks.json");
+    fs::create_dir(lab.home.join(".claude")).unwrap();
+    fs::create_dir(lab.home.join(".codex")).unwrap();
+    fs::write(&codex, "not JSON").unwrap();
+    let old = r#"{"z": 1, "a": 2, "hooks": {"SessionStart": [{"hooks": [
+        {"type": "command", "command": "MINE=1 /usr/bin/envault axi"},
+        {"type": "command", "command": "'/old place/envault' axi"}]}]}}"#;
+    fs::write(&claude, old).unwrap();
+    assert_eq!(setup().0, 1);
+    assert_eq!(fs::read_to_string(&claude).unwrap(), old);
+
+    fs::remove_file(&codex).unwrap();
+    let (code, text) = setup();
+    assert_eq!(code, 0);
+    assert!(text.contains("settings.json,updated\n"), "{text}");
+    assert!(text.contains("hooks.json,added\n"), "{text}");
+    assert!(text.contains("envault.js,app not found\n"), "{text}");
+    let new = fs::read_to_string(&claude).unwrap();
+    assert!(new.contains("\"MINE=1 /usr/bin/envault axi\""), "{new}");
+    assert!(new.contains(&format!("\"{ENVAULT} axi\"")), "{new}");
+    assert!(!new.contains("old place"), "{new}");
+    assert!(new.find("\"z\"") < new.find("\"a\""), "{new}");
+
+    let (code, text) = setup();
+    assert_eq!((code, text.matches(",unchanged\n").count()), (0, 2));
+    assert_eq!(fs::read_to_string(&claude).unwrap(), new);
+}

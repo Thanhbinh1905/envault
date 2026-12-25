@@ -1,0 +1,313 @@
+use std::{
+    collections::BTreeMap,
+    ffi::OsString,
+    fs::File,
+    io::{self, IoSlice, IoSliceMut, Read, Write},
+    os::{
+        fd::{AsRawFd, FromRawFd, OwnedFd},
+        unix::net::UnixStream,
+    },
+};
+
+use nix::{
+    sys::socket::{
+        ControlMessage, ControlMessageOwned, MsgFlags, getsockopt, recvmsg, sendmsg,
+        sockopt::PeerCredentials,
+    },
+    unistd::getuid,
+};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use zeroize::Zeroizing;
+
+use crate::{
+    error::Error,
+    files::MAX_VAULT_BYTES,
+    mapping::Mapping,
+    popup::Popup,
+    vault::{Mode, Setting, Settings},
+};
+
+pub type Secret = Zeroizing<String>;
+
+const MAX_MESSAGE_BYTES: usize = 8 * 1024 * 1024;
+
+#[derive(Serialize, Deserialize)]
+pub enum Request {
+    Status,
+    List,
+    Lock,
+    Unlock {
+        password: Option<Secret>,
+    },
+    Set {
+        name: String,
+        value: Secret,
+        password: Option<Secret>,
+        new_password: Option<Secret>,
+    },
+    Import {
+        secrets: BTreeMap<String, Secret>,
+        /// The User or `envault.toml` chose the prefix, so it may hold other secrets.
+        prefix_is_chosen: bool,
+        password: Option<Secret>,
+        new_password: Option<Secret>,
+    },
+    /// The folder follows the message as a file descriptor.
+    ///
+    /// Not named `Run`, because a daemon of v0.1.0 accepts that and would ignore `secrets`.
+    Start {
+        command: Vec<OsString>,
+        /// `[VAR=]<secret>` or `<prefix>/*` entries, which replace the list of `envault.toml`.
+        secrets: Vec<String>,
+    },
+    Pending,
+    Allow {
+        id: u64,
+        /// The secrets in the question that the User answered.
+        shown: Vec<Mapping>,
+    },
+    Deny {
+        id: u64,
+    },
+    Approvals,
+    Revoke {
+        name: String,
+    },
+    Show {
+        name: String,
+        password: Option<Secret>,
+    },
+    Remove {
+        name: String,
+        password: Option<Secret>,
+    },
+    Password {
+        password: Option<Secret>,
+        new_password: Option<Secret>,
+    },
+    Mode {
+        names: Vec<String>,
+        mode: Mode,
+        password: Option<Secret>,
+    },
+    Config {
+        change: Option<Setting>,
+        password: Option<Secret>,
+    },
+    /// The reply carries the vault file as attachment.
+    Backup,
+    /// The backup file is the attachment.
+    Restore {
+        password: Secret,
+    },
+}
+
+#[derive(Serialize, Deserialize)]
+pub enum Reply {
+    Done,
+    Unchanged,
+    Replaced,
+    Status(State),
+    Names(Vec<(String, Mode)>),
+    Value(Secret),
+    /// The first reply to a `Start` that waits for approval of these secrets.
+    Asking(Vec<String>),
+    /// Environment variables and their values.
+    Values(Vec<(String, Secret)>),
+    Imported {
+        added: usize,
+        replaced: usize,
+    },
+    Pending(Vec<Question>),
+    Allowed {
+        received: bool,
+    },
+    /// Secrets that need no question until the vault locks, and commands that may run once.
+    Approvals {
+        held: Vec<Mapping>,
+        next_runs: Vec<String>,
+    },
+    Settings {
+        settings: Settings,
+        popup: Popup,
+    },
+    Restored {
+        secrets: usize,
+        kept_old: bool,
+    },
+    Need(Need),
+    Failed(Error),
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub struct Question {
+    pub id: u64,
+    pub folder: String,
+    pub command: Vec<OsString>,
+    pub secrets: Vec<Mapping>,
+    /// The `<prefix>/*` entries whose names a locked vault hides.
+    pub unresolved: Vec<String>,
+    pub denied: bool,
+}
+
+impl Question {
+    pub fn lines(&self) -> Vec<String> {
+        let secrets = self.secrets.iter().map(Mapping::to_string);
+        secrets.chain(self.unresolved.iter().cloned()).collect()
+    }
+
+    /// The whole question, for a terminal.
+    pub fn text(&self) -> String {
+        format!(
+            "Secrets ({})\n{}\n\nFolder\n{}\n\nCommand\n{}",
+            self.secrets.len(),
+            self.lines().join("\n"),
+            self.folder,
+            show_command(&self.command)
+        )
+    }
+}
+
+/// Quotes arguments as a shell does, and shows characters that could hide text as escapes.
+pub fn show_command(command: &[OsString]) -> String {
+    let arguments = command.iter().map(|argument| {
+        let text = printable(&argument.to_string_lossy());
+        let plain = |c: char| c.is_alphanumeric() || "-_./=:,@%+".contains(c);
+        if !text.is_empty() && text.chars().all(plain) {
+            text
+        } else {
+            format!("'{}'", text.replace('\'', "'\\''"))
+        }
+    });
+    arguments.collect::<Vec<_>>().join(" ")
+}
+
+pub fn printable(text: &str) -> String {
+    let mut shown = String::with_capacity(text.len());
+    for character in text.chars() {
+        match character {
+            '\'' | '"' | '\\' => shown.push(character),
+            other => shown.extend(other.escape_debug()),
+        }
+    }
+    shown
+}
+
+/// What the client must ask the User before it repeats the request.
+#[derive(Clone, Copy, Serialize, Deserialize)]
+pub enum Need {
+    Unlock,
+    Password,
+    /// Same as `Password`, for a name that already has a value.
+    PasswordToReplace,
+    NewPassword,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum State {
+    None,
+    Locked,
+    Unlocked { gui_sign_out_minutes: Option<u32> },
+}
+
+impl State {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::None => "none",
+            Self::Locked => "locked",
+            Self::Unlocked { .. } => "unlocked",
+        }
+    }
+}
+
+impl From<Error> for Reply {
+    fn from(error: Error) -> Self {
+        Self::Failed(error)
+    }
+}
+
+pub fn peer_is_same_user(stream: &UnixStream) -> io::Result<bool> {
+    let peer = getsockopt(stream, PeerCredentials)?;
+    Ok(peer.uid() == getuid().as_raw())
+}
+
+/// Frame: message length, attachment length (both u32, big endian), JSON message, attachment.
+pub fn send(
+    stream: &mut UnixStream,
+    message: &impl Serialize,
+    attachment: &[u8],
+) -> io::Result<()> {
+    let json = to_json(message)?;
+    if json.len() > MAX_MESSAGE_BYTES || attachment.len() > MAX_VAULT_BYTES {
+        return Err(io::Error::other("the message is too large"));
+    }
+    let mut header = [0; 8];
+    header[..4].copy_from_slice(&(json.len() as u32).to_be_bytes());
+    header[4..].copy_from_slice(&(attachment.len() as u32).to_be_bytes());
+    stream.write_all(&header)?;
+    stream.write_all(&json)?;
+    stream.write_all(attachment)
+}
+
+pub fn receive<T: DeserializeOwned>(stream: &mut UnixStream) -> io::Result<(T, Vec<u8>)> {
+    let mut lengths = [[0; 4]; 2];
+    stream.read_exact(lengths.as_flattened_mut())?;
+    let [message, attachment] = lengths.map(|length| u32::from_be_bytes(length) as usize);
+    if message > MAX_MESSAGE_BYTES || attachment > MAX_VAULT_BYTES {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    let mut json = Zeroizing::new(vec![0; message]);
+    stream.read_exact(&mut json)?;
+    let mut bytes = vec![0; attachment];
+    stream.read_exact(&mut bytes)?;
+    let message = serde_json::from_slice(&json).map_err(|_| io::ErrorKind::InvalidData)?;
+    Ok((message, bytes))
+}
+
+pub fn send_folder(stream: &UnixStream, folder: &File) -> io::Result<()> {
+    let descriptors = [folder.as_raw_fd()];
+    let rights = [ControlMessage::ScmRights(&descriptors)];
+    let data = [IoSlice::new(&[0])];
+    sendmsg::<()>(stream.as_raw_fd(), &data, &rights, MsgFlags::empty(), None)?;
+    Ok(())
+}
+
+pub fn receive_folder(stream: &UnixStream) -> io::Result<File> {
+    let mut byte = [0];
+    let mut data = [IoSliceMut::new(&mut byte)];
+    let mut space = nix::cmsg_space!([i32; 1]);
+    let message = recvmsg::<()>(
+        stream.as_raw_fd(),
+        &mut data,
+        Some(&mut space),
+        MsgFlags::MSG_CMSG_CLOEXEC,
+    )?;
+    for control in message.cmsgs()? {
+        if let ControlMessageOwned::ScmRights(descriptors) = control
+            && let [descriptor] = descriptors[..]
+        {
+            // SAFETY: the kernel just created this descriptor for this process.
+            return Ok(unsafe { OwnedFd::from_raw_fd(descriptor) }.into());
+        }
+    }
+    Err(io::ErrorKind::InvalidData.into())
+}
+
+/// Sizes the buffer first, so that growing it leaves no unwiped copy of a secret in memory.
+pub fn to_json(value: &impl Serialize) -> io::Result<Zeroizing<Vec<u8>>> {
+    struct Counter(usize);
+    impl Write for Counter {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            self.0 += bytes.len();
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+    let mut counter = Counter(0);
+    serde_json::to_writer(&mut counter, value)?;
+    let mut json = Zeroizing::new(Vec::with_capacity(counter.0));
+    serde_json::to_writer(&mut *json, value)?;
+    Ok(json)
+}

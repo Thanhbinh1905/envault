@@ -1,0 +1,181 @@
+# Reference
+
+The [README](../README.md) covers the installation and the first run.
+
+## Commands
+
+| Command | Effect | Asks for the password |
+|---|---|---|
+| `import <file> [--as <prefix>]` | Stores the values of a `.env` file and names them in `envault.toml`. The prefix is the folder's name by default | Only to replace a value |
+| `run [-s <entry>]... -- <command>` | Runs a command with the secrets that `envault.toml` or `-s` names, after you allow it | In a dialog, if the vault is locked |
+| `approve` | Answers the open requests in a terminal | If the vault is locked |
+| `approve --list`, `approve --revoke <name>` | Prints the approvals in force with their secrets, or ends those that cover a secret | No |
+| `set <name> [--stdin]` | Stores a secret. In a terminal it asks for the prefix if the name has none | Only to replace a value |
+| `list` | Prints names and ask modes, never values | No |
+| `status` | Prints the state of the daemon and the vault | No |
+| `unlock`, `lock` | Opens the vault, or wipes it from memory | `unlock` |
+| `show <name>` | Prints a value | Yes |
+| `remove <name>` | Deletes a secret | Yes |
+| `mode <name>... <never\|once\|always>` | Stores when a command needs your approval to use the secret | Yes |
+| `password` | Changes the master password | Yes |
+| `config [<key> <value>]` | Shows the settings or changes `auto-lock`, `approval`, `gui-sign-out` or `popup`. `config --help` lists the values | To change |
+| `backup <file>` | Copies the encrypted vault to a new file | No |
+| `restore <file>` | Replaces the vault, keeps the old one as `vault.age.before-restore` | That of the backup |
+
+On a locked vault, these commands first ask for the password, except `run`, `approve --list`, `approve --revoke`, `status`, `lock`, `backup` and `restore`. Without a terminal they fail instead.
+
+| Exit code | Meaning |
+|---|---|
+| 69 | The daemon cannot be reached |
+| 75 | `run` got no answer in 100 seconds. The request stays open for 10 minutes; the same command joins it |
+| 77 | Denied, or wrong password |
+| 78 | The name, value, `envault.toml` or vault needs a fix, or the vault is locked |
+
+Otherwise `run` returns the exit code of the command, 126 or 127 if it cannot start, and 128 plus the signal number if a signal ended it.
+
+## Commands for agents
+
+The commands above are for you. An agent uses its own, which follow the same approval rules:
+
+| Command | Effect |
+|---|---|
+| `envault axi` | Prints the state of the daemon and the vault, and the secrets that `envault.toml` of the folder names |
+| `envault axi list` | Prints names and ask modes, never values |
+| `envault axi run [-s <entry>]... -- <command>` | Works like `run`, and also masks the values in a terminal |
+| `envault axi setup` | Adds the [session hook](../README.md#agents) for the agents that are installed. Run it again after envault moved, to repair the path |
+
+They print [TOON](https://toonformat.dev) with the next step, never ask in the terminal and print their errors to standard output. The exit codes are the same, and 2 means wrong arguments.
+
+`setup` prints each file that it changed. It follows `CLAUDE_CONFIG_DIR`, `CODEX_HOME` and `XDG_CONFIG_HOME`, and leaves your other hooks as they are. If a file has content that it cannot change, it changes none.
+
+## Secret names
+
+A name is `<prefix>/<NAME>`. The prefix can have several levels, as in `acme/prod/COOKIE`. A name without a prefix means `default/<NAME>`:
+
+```console
+$ envault set COOKIE
+Prefix (Enter = default): acme/prod
+Value of acme/prod/COOKIE:
+Stored acme/prod/COOKIE.
+```
+
+`envault.toml` lists the secrets of a folder. An entry has one of three forms:
+
+```toml
+secrets = [
+    "shop/STRIPE_KEY",           # $STRIPE_KEY, the part after the last /
+    "SESSION=acme/prod/COOKIE",  # $SESSION
+    "acme/stg/*",                # every secret directly in acme/stg, not in acme/stg/eu
+]
+```
+
+`run -s` takes the same forms, can be repeated and works in any folder. It replaces the list of `envault.toml`. Quote the `*`, so that your shell does not expand it:
+
+```sh
+envault run -s COOKIE=acme/prod/COOKIE -s 'acme/stg/*' -- ./script.sh
+```
+
+Nothing runs if two secrets would set the same variable, or if a `*` matches no secret.
+
+## Approval
+
+A Deny holds for 10 minutes for the same folder, command and entries; `envault approve` can still allow it. An Allow that comes after the command stopped waiting covers its next run within 10 minutes, unless you end it with `envault approve --revoke` for one of its secrets.
+
+Removing a secret or changing its value or ask mode also ends every approval that covers it.
+
+An Allow covers the secrets that the question listed, each for its variable. A secret that you add to a prefix later is asked for again. So is a `once` secret in another variable.
+
+The dialogs show the secrets, the folder and the command, in that order. `COOKIE <- acme/prod/COOKIE` means that the command gets this secret as `$COOKIE`. If these lines do not fit, a secret whose variable is the part after its last `/` appears by name only, and the heading says so. A command longer than 8 lines loses its middle, and the dialog says how many characters are hidden; `envault approve` prints all of it. Names and folder are never cut. If the short form still needs more than about 30 lines, no Allow dialog opens and the request waits for `envault approve`. The Linux password dialog holds about 18 lines and denies a longer request.
+
+`envault config approval password` replaces the Allow button with the password of your Linux user, which polkit asks for and envault never sees. It prints a `sudo` command that installs the polkit policy; until you run it, every request is denied. If the vault is locked, you first get the button and the master password, because the setting is inside the vault. For an entry with `*`, the master password comes first, because a locked vault hides the names.
+
+## App
+
+The app lists the secrets as a tree. It adds, shows, copies, changes and deletes them, and changes their ask modes, the settings and the master password.
+
+Signing in takes the master password, also when the vault is unlocked. The app signs out when the vault or the screen locks, and after 15 minutes without use of its window. `envault config gui-sign-out` changes this time to 5 or 60 minutes, or to `lock` for no time limit. Signing out does not lock the vault, and an open window does not keep the vault from locking. If the vault locks while you edit a secret, the edit is still there after you sign in again.
+
+The window and the popup are dark when your desktop is. To choose for yourself, set Appearance on the settings page to Light or Dark.
+
+Closing the window leaves the tray icon, which can open the app, lock the vault or quit. GNOME shows tray icons only with the AppIndicator extension, which Ubuntu includes. Without a tray, closing the window quits the app.
+
+`envault config popup app` replaces the `zenity` and `pinentry` dialogs with one popup of the app. It shows every secret with its variable, and the whole command, and ignores Enter during its first second. On a locked vault it also takes the master password. If the popup cannot open or does not fit on the screen, the system dialogs ask instead. With `approval password`, polkit still asks for your Linux password.
+
+## Forgotten master password
+
+There is no reset and no recovery key. Run `envault status`.
+
+### The vault is unlocked
+
+You can still copy every value into a new vault. Until you finish, do not log out, reboot or update envault. Do not run `envault lock` before step 3. With `auto-lock` on, do not pause longer than its time.
+
+1. List the names, and make a folder for the values. `$XDG_RUNTIME_DIR` is in memory and gone after a logout.
+
+   ```sh
+   envault list
+   mkdir -m 700 "$XDG_RUNTIME_DIR/rescue"
+   ```
+
+2. Run this once for each name, with a file of its own, and allow the request:
+
+   ```sh
+   envault run -s V=shop/TOKEN -- sh -c 'umask 077; printf "%s\n" "$V" > "$XDG_RUNTIME_DIR/rescue/shop_TOKEN"'
+   ```
+
+3. Check that each name has its file. Then lock the vault and move it away:
+
+   ```sh
+   ls "$XDG_RUNTIME_DIR/rescue"
+   envault lock
+   mv ~/.local/share/envault/vault.age ~/vault.age.forgotten
+   ```
+
+4. Store each value again. The first `set` asks for the new master password.
+
+   ```sh
+   envault set shop/TOKEN --stdin < "$XDG_RUNTIME_DIR/rescue/shop_TOKEN"
+   ```
+
+5. Delete the copies:
+
+   ```sh
+   rm -r "$XDG_RUNTIME_DIR/rescue"
+   ```
+
+Ask modes and settings are back at their defaults. Set them again with `envault mode` and `envault config`. Keep `~/vault.age.forgotten` in case you remember its password.
+
+### The vault is locked
+
+Nothing opens `vault.age` without its password. You can:
+
+- Try the passwords that you may have used, with `envault unlock`.
+- Restore a backup whose password you remember, or the vault that your last restore replaced:
+
+  ```sh
+  envault restore ~/.local/share/envault/vault.age.before-restore
+  ```
+
+- Start over. Move the vault away, then import your `.env` files, or store new keys from each provider with `envault set`:
+
+  ```sh
+  mv ~/.local/share/envault/vault.age ~/vault.age.forgotten
+  envault import .env
+  ```
+
+## Files
+
+The vault is `~/.local/share/envault/vault.age`, one [age](https://age-encryption.org) file. If envault breaks, `age -d vault.age` and your master password open it.
+
+The socket is `envault.sock` in the same folder. `ENVAULT_SOCKET` overrides its path.
+
+## What the installer does
+
+- It downloads the latest release, checks its SHA-256 checksum and installs `~/.local/bin/envault`. An update restarts the daemon, which locks the vault.
+- It writes two systemd user units and starts the socket. systemd starts the daemon when a command connects. Outside a desktop session this can fail; then the first `envault import`, `envault set` or `envault restore` does it.
+- It installs the [agent skill](../skills/envault/SKILL.md), which teaches an agent the [`envault axi` commands](#commands-for-agents). The skill goes to `~/.claude/skills` if `~/.claude` exists, and to `~/.agents/skills` if `~/.agents` or `~/.codex` exists.
+- With `--gui` it also installs `~/.local/bin/envault-gui`, a menu entry with its icon, and an autostart entry in `~/.config/autostart` for the tray icon. Later updates include the app without `--gui`. They do not bring back an autostart entry that you deleted.
+- It names the packages that you still need for the dialogs.
+
+Without `zenity`, answer requests with `envault approve` in a terminal. Without a graphical `pinentry`, run `envault unlock` in a terminal before `envault run`. The polkit policy is optional; [Approval](#approval) says when you need it.
+
+Ubuntu adds `~/.local/bin` to `PATH` at your next login. If your distribution does not, add `export PATH="$HOME/.local/bin:$PATH"` to your shell profile.

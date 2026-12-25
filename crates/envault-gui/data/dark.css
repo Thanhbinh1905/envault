@@ -1,0 +1,19 @@
+/* Nord. The mixed tones reach 4.5:1 for text and 3:1 for borders, which the pure palette misses. */
+@define-color ev_bg #2E3440;
+@define-color ev_raise #3B4252;
+@define-color ev_side #3B4252;
+@define-color ev_dlg #3B4252;
+@define-color ev_ink #ECEFF4;
+@define-color ev_dim #b1b8c5;
+@define-color ev_line #434C5E;
+@define-color ev_edge #99a1b0;
+@define-color ev_calm #88C0D0;
+@define-color ev_calmb #88C0D0;
+@define-color ev_calmf #2E3440;
+@define-color ev_sel #4C566A;
+@define-color ev_hot #d4a4ab;
+@define-color ev_hotb #9f5761;
+@define-color ev_inp #272c36;
+@define-color ev_pop #3B4252;
+@define-color ev_popp #2E3440;
+@define-color ev_pope #99a1b0;

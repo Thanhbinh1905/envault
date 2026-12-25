@@ -1,0 +1,848 @@
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::{Path, PathBuf},
+    thread,
+    time::Duration,
+};
+
+use clap::ValueEnum;
+use nix::time::{ClockId, clock_gettime};
+use serde::{Deserialize, Serialize};
+
+use crate::{
+    broker::{Key, REQUEST_LIFE},
+    dotenv,
+    error::{Error, Result},
+    files,
+    ipc::{Need, Reply, Request, Secret, State, show_command, to_json},
+    mapping::{Entry as Wanted, Mapping},
+    popup::Popup,
+    seal,
+};
+
+const FORMAT: u32 = 1;
+pub const DEFAULT_PREFIX: &str = "default";
+const MAX_VALUE_BYTES: usize = 1024 * 1024;
+const MAX_AUTO_LOCK_MINUTES: u32 = 7 * 24 * 60;
+/// The times after which the app can sign out.
+pub const GUI_SIGN_OUT_MINUTES: [u32; 3] = [5, 15, 60];
+const WRONG_PASSWORD_DELAY: Duration = Duration::from_secs(1);
+
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ValueEnum)]
+#[serde(rename_all = "lowercase")]
+pub enum Mode {
+    /// Runs without a question while the vault is unlocked
+    Never,
+    /// Asks the first time, then remembers the answer until the vault locks
+    Once,
+    /// Asks on every run
+    Always,
+}
+
+impl Mode {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Never => "never",
+            Self::Once => "once",
+            Self::Always => "always",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Settings {
+    /// `None` is off.
+    pub auto_lock_minutes: Option<u32>,
+    #[serde(default)]
+    pub approval: Approval,
+    /// Minutes without use after which the app forgets the password. `None` waits for the lock.
+    #[serde(default = "default_gui_sign_out")]
+    pub gui_sign_out_minutes: Option<u32>,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            auto_lock_minutes: None,
+            approval: Approval::default(),
+            gui_sign_out_minutes: default_gui_sign_out(),
+        }
+    }
+}
+
+fn default_gui_sign_out() -> Option<u32> {
+    Some(15)
+}
+
+/// How the User allows a command to use secrets.
+#[derive(Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, ValueEnum)]
+#[serde(rename_all = "lowercase")]
+pub enum Approval {
+    #[default]
+    Button,
+    /// The password of the Linux user, which polkit checks.
+    Password,
+}
+
+#[derive(Clone, Copy, Serialize, Deserialize)]
+pub enum Setting {
+    AutoLock(Option<u32>),
+    Approval(Approval),
+    GuiSignOut(Option<u32>),
+    Popup(Popup),
+}
+
+impl Setting {
+    pub fn check(self) -> Result<Self> {
+        match self {
+            Self::AutoLock(Some(minutes)) if !(1..=MAX_AUTO_LOCK_MINUTES).contains(&minutes) => {
+                Err(Error::needs_fix(format!(
+                    "auto-lock must be `off` or 1 to {MAX_AUTO_LOCK_MINUTES} minutes"
+                )))
+            }
+            Self::GuiSignOut(Some(minutes)) if !GUI_SIGN_OUT_MINUTES.contains(&minutes) => Err(
+                Error::needs_fix("gui-sign-out must be 5, 15 or 60 minutes, or `lock`"),
+            ),
+            valid => Ok(valid),
+        }
+    }
+}
+
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Entry {
+    value: Secret,
+    mode: Mode,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Content {
+    format: u32,
+    settings: Settings,
+    secrets: BTreeMap<String, Entry>,
+}
+
+impl Content {
+    fn unseal(sealed: &[u8], password: &Secret) -> Result<Self> {
+        let plain = seal::unseal(sealed, password)?;
+        let content: Self = serde_json::from_slice(&plain).map_err(|_| seal::damaged())?;
+        if content.format != FORMAT {
+            return Err(seal::damaged());
+        }
+        Ok(content)
+    }
+
+    fn mappings(&self, wanted: &Wanted) -> Vec<Mapping> {
+        if let Some(mapping) = wanted.mapping() {
+            return vec![mapping.clone()];
+        }
+        let names = self.secrets.keys().filter(|name| wanted.covers(name));
+        names.map(|name| Mapping::plain(name)).collect()
+    }
+}
+
+struct Open {
+    password: Secret,
+    content: Content,
+    /// The vault file as this daemon last read or wrote it.
+    on_disk: Vec<u8>,
+    last_use: Duration,
+    approvals: Approvals,
+}
+
+impl Open {
+    fn check(&self, password: &Secret) -> Result<()> {
+        if same(password, &self.password) {
+            return Ok(());
+        }
+        thread::sleep(WRONG_PASSWORD_DELAY);
+        Err(Error::wrong_password(
+            "wrong password. Nothing was changed.",
+        ))
+    }
+}
+
+/// Kept with the open vault, so that every way to lock it ends the approvals.
+#[derive(Default)]
+struct Approvals {
+    /// `once` secrets that need no question, each for one variable.
+    held: BTreeSet<Mapping>,
+    next_runs: Vec<NextRun>,
+}
+
+/// An Allow that no client received. It covers one run, and only the secrets that it listed.
+struct NextRun {
+    key: Key,
+    allowed: Vec<Mapping>,
+    since: Duration,
+}
+
+/// The vault state of the daemon. `open` is `Some` only in the state `unlocked`.
+pub struct Vault {
+    path: PathBuf,
+    open: Option<Open>,
+}
+
+pub type Outcome = std::result::Result<Reply, Reply>;
+
+impl Vault {
+    pub fn new(path: PathBuf) -> Self {
+        Self { path, open: None }
+    }
+
+    pub fn handle(&mut self, request: Request, attachment: &[u8]) -> (Reply, Vec<u8>) {
+        let mut file = Vec::new();
+        let outcome = match request {
+            Request::Status => self.status(),
+            Request::List => self.list(),
+            Request::Lock => self.lock(),
+            Request::Unlock { password } => self.unlock(password),
+            Request::Set {
+                name,
+                value,
+                password,
+                new_password,
+            } => self.set(name, value, password, new_password),
+            Request::Import {
+                secrets,
+                prefix_is_chosen,
+                password,
+                new_password,
+            } => self.import(secrets, prefix_is_chosen, password, new_password),
+            Request::Approvals => self.approvals(),
+            Request::Revoke { name } => self.revoke(&name),
+            Request::Start { .. }
+            | Request::Pending
+            | Request::Allow { .. }
+            | Request::Deny { .. } => Err(Error::version_mismatch().into()),
+            Request::Show { name, password } => self.show(&name, password),
+            Request::Remove { name, password } => self.remove(&name, password),
+            Request::Password {
+                password,
+                new_password,
+            } => self.change_password(password, new_password),
+            Request::Mode {
+                names,
+                mode,
+                password,
+            } => self.set_mode(&names, mode, password),
+            Request::Config { change, password } => self.config(change, password),
+            Request::Backup => self.backup().map(|bytes| {
+                file = bytes;
+                Reply::Done
+            }),
+            Request::Restore { password } => self.restore(attachment, &password),
+        };
+        (outcome.unwrap_or_else(|reply| reply), file)
+    }
+
+    /// Locks once the auto-lock time has passed and returns the time left until then.
+    pub fn auto_lock(&mut self) -> Option<Duration> {
+        let open = self.open.as_ref()?;
+        let limit = Duration::from_secs(60 * u64::from(open.content.settings.auto_lock_minutes?));
+        let left = limit.checked_sub(now().saturating_sub(open.last_use));
+        if left.is_none_or(|left| left.is_zero()) {
+            self.open = None;
+            return None;
+        }
+        left
+    }
+
+    fn status(&mut self) -> Outcome {
+        self.auto_lock();
+        let on_disk = files::read_optional(&self.path)?;
+        self.lock_if_changed(on_disk.as_deref());
+        Ok(Reply::Status(match (&self.open, on_disk) {
+            (Some(open), _) => State::Unlocked {
+                gui_sign_out_minutes: open.content.settings.gui_sign_out_minutes,
+            },
+            (None, Some(_)) => State::Locked,
+            (None, None) => State::None,
+        }))
+    }
+
+    fn list(&mut self) -> Outcome {
+        let secrets = &self.existing()?.content.secrets;
+        Ok(Reply::Names(
+            secrets
+                .iter()
+                .map(|(name, entry)| (name.clone(), entry.mode))
+                .collect(),
+        ))
+    }
+
+    fn lock(&mut self) -> Outcome {
+        self.auto_lock();
+        if self.open.take().is_some() {
+            return Ok(Reply::Done);
+        }
+        self.sealed()?;
+        Ok(Reply::Unchanged)
+    }
+
+    pub fn unlock(&mut self, password: Option<Secret>) -> Outcome {
+        self.auto_lock();
+        let sealed = self.sealed()?;
+        self.lock_if_changed(Some(&sealed));
+        if let Some(open) = &mut self.open {
+            if let Some(password) = password {
+                open.check(&password)?;
+                open.last_use = now();
+            }
+            return Ok(Reply::Unchanged);
+        }
+        let password = password.ok_or(Reply::Need(Need::Unlock))?;
+        let content = Content::unseal(&sealed, &password).map_err(|error| Error {
+            message: format!("cannot open {}: {}", self.path.display(), error.message),
+            ..error
+        })?;
+        self.open = Some(Open {
+            password,
+            content,
+            on_disk: sealed,
+            last_use: now(),
+            approvals: Approvals::default(),
+        });
+        Ok(Reply::Done)
+    }
+
+    fn set(
+        &mut self,
+        name: String,
+        value: Secret,
+        password: Option<Secret>,
+        new_password: Option<Secret>,
+    ) -> Outcome {
+        check_name(&name)?;
+        check_value(&value)?;
+        let exists = match self.opened() {
+            Ok(open) => open.content.secrets.contains_key(&name),
+            Err(Reply::Need(Need::NewPassword)) => {
+                return self.create(BTreeMap::from([(name, value)]), new_password);
+            }
+            Err(reply) => return Err(reply),
+        };
+        if exists {
+            self.authorized(password, Need::PasswordToReplace)?;
+        }
+        self.change(|content| match content.secrets.get_mut(&name) {
+            Some(entry) => entry.value = value,
+            None => {
+                content.secrets.insert(name, new_entry(value));
+            }
+        })?;
+        Ok(if exists { Reply::Replaced } else { Reply::Done })
+    }
+
+    fn import(
+        &mut self,
+        secrets: BTreeMap<String, Secret>,
+        prefix_is_chosen: bool,
+        password: Option<Secret>,
+        new_password: Option<Secret>,
+    ) -> Outcome {
+        for (name, value) in &secrets {
+            check_name(name)?;
+            check_value(value)?;
+        }
+        let added = secrets.len();
+        let stored = match self.opened() {
+            Ok(open) => &open.content.secrets,
+            Err(Reply::Need(Need::NewPassword)) => {
+                self.create(secrets, new_password)?;
+                return Ok(Reply::Imported { added, replaced: 0 });
+            }
+            Err(reply) => return Err(reply),
+        };
+        // Equal values are an earlier import of the same file that stopped halfway.
+        let is_same = |name: &str, entry: &Entry| secrets.get(name) == Some(&entry.value);
+        let taken = secrets.keys().next().and_then(|name| {
+            let prefix = &name[..=split_name(name).0.len()];
+            stored
+                .iter()
+                .any(|(name, entry)| name.starts_with(prefix) && !is_same(name, entry))
+                .then_some(prefix.trim_end_matches('/'))
+        });
+        if let Some(prefix) = taken.filter(|_| !prefix_is_chosen) {
+            return Err(Error::needs_fix(format!(
+                "the vault already holds secrets under {prefix}/, and no envault.toml here names \
+                 them. Use `--as {prefix}` if they belong to this folder, or `--as` with another \
+                 name."
+            ))
+            .into());
+        }
+        let existing = secrets.keys().filter_map(|name| stored.get_key_value(name));
+        let (same, different): (Vec<_>, Vec<_>) =
+            existing.partition(|(name, entry)| is_same(name, entry));
+        let (unchanged, replaced) = (same.len(), different.len());
+        if replaced > 0 {
+            self.authorized(password, Need::PasswordToReplace)?;
+        }
+        if unchanged < added {
+            self.change(|content| {
+                for (name, value) in secrets {
+                    match content.secrets.get_mut(&name) {
+                        Some(entry) => entry.value = value,
+                        None => {
+                            content.secrets.insert(name, new_entry(value));
+                        }
+                    }
+                }
+            })?;
+        }
+        Ok(Reply::Imported {
+            added: added - unchanged - replaced,
+            replaced,
+        })
+    }
+
+    fn create(&mut self, secrets: BTreeMap<String, Secret>, password: Option<Secret>) -> Outcome {
+        let password = password.ok_or(Reply::Need(Need::NewPassword))?;
+        check_password(&password)?;
+        let content = Content {
+            format: FORMAT,
+            settings: Settings::default(),
+            secrets: secrets
+                .into_iter()
+                .map(|(name, value)| (name, new_entry(value)))
+                .collect(),
+        };
+        self.write(content, password)?;
+        Ok(Reply::Done)
+    }
+
+    fn show(&mut self, name: &str, password: Option<Secret>) -> Outcome {
+        self.require(name)?;
+        let open = self.authorized(password, Need::Password)?;
+        let entry = open.content.secrets.get(name);
+        Ok(Reply::Value(
+            entry.ok_or_else(|| Error::not_found(name))?.value.clone(),
+        ))
+    }
+
+    fn remove(&mut self, name: &str, password: Option<Secret>) -> Outcome {
+        self.require(name)?;
+        self.authorized(password, Need::Password)?;
+        self.change(|content| {
+            content.secrets.remove(name);
+        })?;
+        Ok(Reply::Done)
+    }
+
+    fn change_password(&mut self, password: Option<Secret>, new: Option<Secret>) -> Outcome {
+        let content = self.authorized(password, Need::Password)?.content.clone();
+        let new = new.ok_or(Reply::Need(Need::NewPassword))?;
+        check_password(&new)?;
+        self.write(content, new)?;
+        Ok(Reply::Done)
+    }
+
+    fn set_mode(&mut self, names: &[String], mode: Mode, password: Option<Secret>) -> Outcome {
+        for name in names {
+            self.require(name)?;
+        }
+        self.authorized(password, Need::Password)?;
+        self.change(|content| {
+            for name in names {
+                if let Some(entry) = content.secrets.get_mut(name) {
+                    entry.mode = mode;
+                }
+            }
+        })?;
+        Ok(Reply::Done)
+    }
+
+    fn config(&mut self, change: Option<Setting>, password: Option<Secret>) -> Outcome {
+        if let Some(change) = change {
+            let change = change.check()?;
+            self.authorized(password, Need::Password)?;
+            let mut settings = self.existing()?.content.settings;
+            match change {
+                Setting::AutoLock(minutes) => settings.auto_lock_minutes = minutes,
+                Setting::Approval(approval) => settings.approval = approval,
+                Setting::GuiSignOut(minutes) => settings.gui_sign_out_minutes = minutes,
+                Setting::Popup(popup) => popup.store()?,
+            }
+            if !matches!(change, Setting::Popup(_)) {
+                self.change(|content| content.settings = settings)?;
+            }
+        }
+        Ok(Reply::Settings {
+            settings: self.existing()?.content.settings,
+            popup: Popup::chosen(),
+        })
+    }
+
+    pub fn approval(&mut self) -> std::result::Result<Approval, Reply> {
+        Ok(self.existing()?.content.settings.approval)
+    }
+
+    /// Returns the secrets that need an answer before this run, and uses up an unclaimed Allow.
+    pub fn unapproved(&mut self, run: &Key) -> std::result::Result<Vec<Mapping>, Reply> {
+        let mappings = self.resolve(&run.entries)?;
+        let open = self.existing()?;
+        let mut unapproved = Vec::new();
+        for mapping in &mappings {
+            let name = &mapping.secret;
+            let entry = open.content.secrets.get(name);
+            let approved = match entry.ok_or_else(|| Error::not_found(name))?.mode {
+                Mode::Never => true,
+                Mode::Once => open.approvals.held.contains(mapping),
+                Mode::Always => false,
+            };
+            if !approved {
+                unapproved.push(mapping.clone());
+            }
+        }
+        let next_runs = open.approvals.next_runs();
+        let covers = |next: &NextRun| {
+            next.key == *run && unapproved.iter().all(|one| next.allowed.contains(one))
+        };
+        if let Some(at) = next_runs.iter().position(covers) {
+            next_runs.remove(at);
+            unapproved.clear();
+        }
+        Ok(unapproved)
+    }
+
+    /// Finds the names that `<prefix>/*` stands for now.
+    fn resolve(&mut self, wanted: &[Wanted]) -> std::result::Result<Vec<Mapping>, Reply> {
+        let content = &self.existing()?.content;
+        let mut mappings = Vec::new();
+        for entry in wanted {
+            let found = content.mappings(entry);
+            if found.is_empty() {
+                return Err(Error::needs_fix(format!(
+                    "{entry} matches no secret. `envault list` shows the names."
+                ))
+                .into());
+            }
+            mappings.extend(found);
+        }
+        Mapping::check_variables(&mappings)?;
+        Ok(mappings)
+    }
+
+    pub fn values(&mut self, wanted: &[Wanted]) -> Outcome {
+        let mappings = self.resolve(wanted)?;
+        let secrets = &self.existing()?.content.secrets;
+        let mut values = Vec::with_capacity(mappings.len());
+        for Mapping { secret, variable } in mappings {
+            let entry = secrets.get(&secret);
+            let entry = entry.ok_or_else(|| Error::not_found(&secret))?;
+            values.push((variable, entry.value.clone()));
+        }
+        Ok(Reply::Values(values))
+    }
+
+    /// Records an Allow for the `once` secrets among these.
+    pub fn approve(&mut self, mappings: &[Mapping]) -> std::result::Result<(), Reply> {
+        let open = self.existing()?;
+        let secrets = &open.content.secrets;
+        let once = |mapping: &&Mapping| {
+            let entry = secrets.get(&mapping.secret);
+            entry.is_some_and(|entry| entry.mode == Mode::Once)
+        };
+        open.approvals
+            .held
+            .extend(mappings.iter().filter(once).cloned());
+        Ok(())
+    }
+
+    pub fn allow_next_run(
+        &mut self,
+        key: Key,
+        allowed: Vec<Mapping>,
+    ) -> std::result::Result<(), Reply> {
+        self.existing()?.approvals.next_runs.push(NextRun {
+            key,
+            allowed,
+            since: now(),
+        });
+        Ok(())
+    }
+
+    fn approvals(&mut self) -> Outcome {
+        let open = match self.existing() {
+            Ok(open) => open,
+            Err(Reply::Need(Need::Unlock)) => {
+                return Ok(Reply::Approvals {
+                    held: Vec::new(),
+                    next_runs: Vec::new(),
+                });
+            }
+            Err(reply) => return Err(reply),
+        };
+        let content = &open.content;
+        let next_runs = open.approvals.next_runs().iter();
+        Ok(Reply::Approvals {
+            next_runs: next_runs
+                .map(|NextRun { key, .. }| {
+                    let secrets = key.entries.iter().flat_map(|entry| content.mappings(entry));
+                    let secrets: Vec<_> = secrets.map(|mapping| mapping.to_string()).collect();
+                    let command = show_command(&key.command);
+                    let folder = &key.folder_path;
+                    format!("{command} in {folder} with {}", secrets.join(", "))
+                })
+                .collect(),
+            held: open.approvals.held.iter().cloned().collect(),
+        })
+    }
+
+    fn revoke(&mut self, name: &str) -> Outcome {
+        let revoked = match self.existing() {
+            Ok(open) => {
+                let content = &open.content;
+                let approvals = &mut open.approvals;
+                let count =
+                    |approvals: &mut Approvals| approvals.held.len() + approvals.next_runs().len();
+                let before = count(approvals);
+                approvals.end(content, |secret| secret == name);
+                count(approvals) < before
+            }
+            Err(Reply::Need(Need::Unlock)) => false,
+            Err(reply) => return Err(reply),
+        };
+        if !revoked {
+            return Err(Error::needs_fix(format!("{name} has no approval in force")).into());
+        }
+        Ok(Reply::Done)
+    }
+
+    fn backup(&mut self) -> std::result::Result<Vec<u8>, Reply> {
+        self.auto_lock();
+        let sealed = self.sealed()?;
+        if self.lock_if_changed(Some(&sealed)) {
+            return Err(changed_on_disk().into());
+        }
+        Ok(sealed)
+    }
+
+    fn restore(&mut self, backup: &[u8], password: &Secret) -> Outcome {
+        let content = Content::unseal(backup, password).map_err(|error| Error {
+            message: format!("{} Nothing was changed.", sentence(&error.message)),
+            ..error
+        })?;
+        let kept_old = files::read_optional(&self.path)?.is_some();
+        self.create_folder()?;
+        if kept_old {
+            let copy = files::sibling(&self.path, ".before-restore");
+            files::keep_copy(&self.path, &copy)
+                .map_err(|error| Error::file("keep the old vault as", &copy, error))?;
+        }
+        files::replace(&self.path, backup)
+            .map_err(|error| Error::file("write", &self.path, error))?;
+        self.open = None;
+        Ok(Reply::Restored {
+            secrets: content.secrets.len(),
+            kept_old,
+        })
+    }
+
+    fn sealed(&self) -> Result<Vec<u8>> {
+        files::read_optional(&self.path)?.ok_or_else(Error::no_vault)
+    }
+
+    fn lock_if_changed(&mut self, on_disk: Option<&[u8]>) -> bool {
+        let changed = self
+            .open
+            .as_ref()
+            .is_some_and(|open| on_disk != Some(open.on_disk.as_slice()));
+        if changed {
+            self.open = None;
+        }
+        changed
+    }
+
+    fn opened(&mut self) -> std::result::Result<&mut Open, Reply> {
+        self.auto_lock();
+        let on_disk = files::read_optional(&self.path)?;
+        if self.lock_if_changed(on_disk.as_deref()) {
+            return Err(changed_on_disk().into());
+        }
+        match &mut self.open {
+            Some(open) => {
+                open.last_use = now();
+                Ok(open)
+            }
+            None if on_disk.is_some() => Err(Reply::Need(Need::Unlock)),
+            None => Err(Reply::Need(Need::NewPassword)),
+        }
+    }
+
+    fn require(&mut self, name: &str) -> std::result::Result<(), Reply> {
+        let open = self.existing()?;
+        if !open.content.secrets.contains_key(name) {
+            return Err(Error::not_found(name).into());
+        }
+        Ok(())
+    }
+
+    fn existing(&mut self) -> std::result::Result<&mut Open, Reply> {
+        self.opened().map_err(|reply| match reply {
+            Reply::Need(Need::NewPassword) => Error::no_vault().into(),
+            other => other,
+        })
+    }
+
+    fn authorized(
+        &mut self,
+        password: Option<Secret>,
+        need: Need,
+    ) -> std::result::Result<&mut Open, Reply> {
+        let open = self.existing()?;
+        let password = password.ok_or(Reply::Need(need))?;
+        open.check(&password)?;
+        Ok(open)
+    }
+
+    fn change(&mut self, edit: impl FnOnce(&mut Content)) -> std::result::Result<(), Reply> {
+        let open = self.existing()?;
+        let password = open.password.clone();
+        let mut content = open.content.clone();
+        edit(&mut content);
+        self.write(content, password)?;
+        Ok(())
+    }
+
+    fn write(&mut self, content: Content, password: Secret) -> Result<()> {
+        let sealed = seal::seal(&to_json(&content)?, &password)?;
+        self.create_folder()?;
+        files::replace(&self.path, &sealed)
+            .map_err(|error| Error::file("write", &self.path, error))?;
+        let approvals = self.open.take().map(|mut open| {
+            let old = &open.content;
+            let is_changed = |name: &str| old.secrets.get(name) != content.secrets.get(name);
+            open.approvals.end(old, is_changed);
+            open.approvals
+        });
+        self.open = Some(Open {
+            password,
+            content,
+            on_disk: sealed,
+            last_use: now(),
+            approvals: approvals.unwrap_or_default(),
+        });
+        Ok(())
+    }
+
+    fn create_folder(&self) -> Result<()> {
+        let folder = self.path.parent().unwrap_or(Path::new("/"));
+        files::create_private_dir(folder).map_err(|error| Error::file("create", folder, error))
+    }
+}
+
+impl Approvals {
+    fn end(&mut self, content: &Content, is_ended: impl Fn(&str) -> bool) {
+        self.held.retain(|mapping| !is_ended(&mapping.secret));
+        self.next_runs().retain(|next| {
+            let entries = next.key.entries.iter();
+            let mut secrets = entries.flat_map(|entry| content.mappings(entry));
+            secrets.all(|mapping| !is_ended(&mapping.secret))
+        });
+    }
+
+    fn next_runs(&mut self) -> &mut Vec<NextRun> {
+        self.next_runs
+            .retain(|next| now().saturating_sub(next.since) < REQUEST_LIFE);
+        &mut self.next_runs
+    }
+}
+
+pub fn full_name(name: &str) -> String {
+    if name.contains('/') {
+        return name.to_owned();
+    }
+    format!("{DEFAULT_PREFIX}/{name}")
+}
+
+/// Splits `acme/prod/COOKIE` into `acme/prod` and `COOKIE`.
+pub fn split_name(name: &str) -> (&str, &str) {
+    name.rsplit_once('/').unwrap_or(("", name))
+}
+
+/// `<prefix>/<NAME>`, where `NAME` can be an environment variable and the prefix has one or
+/// more parts, as in `acme/prod`.
+pub fn check_name(name: &str) -> Result<()> {
+    let (prefix, variable) = split_name(name);
+    if is_prefix(prefix) && dotenv::is_variable(variable) {
+        return Ok(());
+    }
+    Err(Error::needs_fix(format!(
+        "{name:?} is not a secret name. Use <prefix>/<NAME>, such as shop/STRIPE_KEY."
+    )))
+}
+
+pub fn check_prefix(prefix: &str) -> Result<()> {
+    if is_prefix(prefix) {
+        return Ok(());
+    }
+    Err(Error::needs_fix(format!(
+        "{prefix:?} is not a prefix. Use one such as shop or acme/prod."
+    )))
+}
+
+fn is_prefix(prefix: &str) -> bool {
+    let is_part = |part: &str| {
+        let allowed = |byte: u8| byte.is_ascii_alphanumeric() || b"._-".contains(&byte);
+        !part.is_empty() && part.bytes().all(allowed)
+    };
+    prefix.split('/').all(is_part)
+}
+
+pub fn check_value(value: &str) -> Result<()> {
+    if value.is_empty() {
+        return Err(Error::needs_fix("the value is empty"));
+    }
+    if value.contains('\0') {
+        return Err(Error::needs_fix("the value contains a NUL character"));
+    }
+    if value.len() > MAX_VALUE_BYTES {
+        return Err(Error::needs_fix("the value is larger than 1 MiB"));
+    }
+    Ok(())
+}
+
+fn check_password(password: &str) -> Result<()> {
+    if password.is_empty() {
+        return Err(Error::needs_fix("the master password is empty"));
+    }
+    Ok(())
+}
+
+fn new_entry(value: Secret) -> Entry {
+    Entry {
+        value,
+        mode: Mode::Always,
+    }
+}
+
+fn changed_on_disk() -> Error {
+    Error::needs_fix(
+        "the vault file was changed or deleted outside envault. \
+         Nothing was written and the vault is locked. Check the file, then try again.",
+    )
+}
+
+fn sentence(message: &str) -> String {
+    format!("{}.", message.trim_end_matches('.'))
+}
+
+/// Takes the same time wherever the passwords differ.
+fn same(left: &str, right: &str) -> bool {
+    left.len() == right.len()
+        && left
+            .bytes()
+            .zip(right.bytes())
+            .fold(0, |difference, (a, b)| difference | (a ^ b))
+            == 0
+}
+
+/// Counts time in suspend, unlike `Instant`.
+pub fn now() -> Duration {
+    clock_gettime(ClockId::CLOCK_BOOTTIME)
+        .expect("Linux has CLOCK_BOOTTIME")
+        .into()
+}

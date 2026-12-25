@@ -1,0 +1,49 @@
+name: release
+on:
+  push:
+    tags: ['v*']
+permissions:
+  actions: read
+  contents: write
+jobs:
+  gui:
+    # The oldest runner with GTK 4.14 and libadwaita 1.5.
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - run: sudo apt-get update && sudo apt-get install --yes libgtk-4-dev libadwaita-1-dev
+      - run: scripts/package.sh envault-gui
+      - uses: actions/upload-artifact@v4
+        with:
+          name: gui
+          path: dist
+          if-no-files-found: error
+  release:
+    needs: gui
+    # The program needs the glibc of the runner or a newer one, so this is an old runner.
+    runs-on: ubuntu-22.04
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: require the version of Cargo.toml in the tag
+        run: |
+          version=$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[0].version')
+          test "$GITHUB_REF_NAME" = "v$version"
+      - name: require a passed CI run on main for this commit
+        run: |
+          passed=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow ci.yml --branch main \
+            --event push --commit "$(git rev-parse HEAD)" --status success --json databaseId --jq length)
+          test "$passed" -gt 0
+      - uses: dtolnay/rust-toolchain@stable
+      - run: scripts/package.sh
+      - uses: actions/download-artifact@v4
+        with:
+          name: gui
+          path: dist
+      - run: gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes

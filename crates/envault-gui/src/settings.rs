@@ -1,0 +1,323 @@
+//! The settings page. Each control is one key of `envault config`, except the appearance.
+
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+};
+
+use adw::prelude::*;
+use envault::{
+    error::{Error, Result},
+    ipc::{Reply, Request},
+    polkit,
+    popup::Popup,
+    vault::{Approval, GUI_SIGN_OUT_MINUTES, Setting, Settings},
+};
+use gtk::glib;
+
+use crate::{app::App, kit};
+
+pub struct Page {
+    app: Rc<App>,
+    page: gtk::ScrolledWindow,
+    popup: Choice<Popup>,
+    approval: Choice<Approval>,
+    sign_out: Choice<Option<u32>>,
+    auto_lock: Choice<Option<u32>>,
+}
+
+struct Choice<T> {
+    list: gtk::DropDown,
+    values: RefCell<Vec<(T, String)>>,
+    /// The code is changing the list, not the User.
+    is_loading: Cell<bool>,
+}
+
+impl<T: Copy + PartialEq + 'static> Choice<T> {
+    fn new(values: Vec<(T, String)>) -> Self {
+        let list = gtk::DropDown::builder().valign(gtk::Align::Center).build();
+        Self {
+            list,
+            values: RefCell::new(values),
+            is_loading: Cell::new(false),
+        }
+    }
+
+    /// Selects a value, which `config` may have set to one that the list does not offer.
+    fn select(&self, value: T, label: impl Fn(T) -> String) {
+        let mut values = self.values.borrow_mut();
+        if !values.iter().any(|(one, _)| *one == value) {
+            values.push((value, label(value)));
+        }
+        let labels: Vec<_> = values.iter().map(|(_, label)| label.as_str()).collect();
+        let at = values.iter().position(|(one, _)| *one == value);
+        self.is_loading.set(true);
+        if self.list.model().map_or(0, |model| model.n_items()) as usize != labels.len() {
+            self.list.set_model(Some(&gtk::StringList::new(&labels)));
+        }
+        self.list.set_selected(at.unwrap_or(0) as u32);
+        self.is_loading.set(false);
+    }
+
+    fn picked(&self) -> Option<T> {
+        if self.is_loading.get() {
+            return None;
+        }
+        let values = self.values.borrow();
+        values
+            .get(self.list.selected() as usize)
+            .map(|(value, _)| *value)
+    }
+}
+
+fn minutes(value: Option<u32>, none: &str) -> String {
+    match value {
+        None => none.to_owned(),
+        Some(1) => "1 minute".to_owned(),
+        Some(minutes) => format!("{minutes} minutes"),
+    }
+}
+
+fn sign_out_text(value: Option<u32>) -> String {
+    minutes(value, "When the vault locks")
+}
+
+fn auto_lock_text(value: Option<u32>) -> String {
+    minutes(value, "Off")
+}
+
+fn popup_text(popup: Popup) -> String {
+    match popup {
+        Popup::System => "System (zenity)".into(),
+        Popup::App => "envault app".into(),
+    }
+}
+
+fn approval_text(approval: Approval) -> String {
+    match approval {
+        Approval::Button => "Allow button".into(),
+        Approval::Password => "Linux password".into(),
+    }
+}
+
+fn labelled<T: Copy>(values: &[T], label: impl Fn(T) -> String) -> Vec<(T, String)> {
+    values.iter().map(|value| (*value, label(*value))).collect()
+}
+
+impl Page {
+    pub fn new(app: &Rc<App>) -> Rc<Self> {
+        let sign_out = GUI_SIGN_OUT_MINUTES.map(Some);
+        let sign_out = [&sign_out[..], &[None]].concat();
+        let page = Rc::new(Self {
+            app: Rc::clone(app),
+            page: gtk::ScrolledWindow::builder()
+                .hscrollbar_policy(gtk::PolicyType::Never)
+                .build(),
+            popup: Choice::new(labelled(&[Popup::System, Popup::App], popup_text)),
+            approval: Choice::new(labelled(
+                &[Approval::Button, Approval::Password],
+                approval_text,
+            )),
+            sign_out: Choice::new(labelled(&sign_out, sign_out_text)),
+            auto_lock: Choice::new(labelled(&[None, Some(15), Some(60)], auto_lock_text)),
+        });
+        let password = kit::button("Change password", "ghost");
+        let this = Rc::clone(app);
+        password.connect_clicked(move |_| change_password(&this));
+        let appearance = gtk::DropDown::from_strings(&kit::APPEARANCES);
+        appearance.set_valign(gtk::Align::Center);
+        appearance.set_selected(kit::appearance() as u32);
+        let this = Rc::clone(app);
+        appearance.connect_selected_notify(move |list| {
+            if let Err(error) = kit::set_appearance(list.selected() as usize) {
+                list.set_selected(kit::appearance() as u32);
+                this.toast(&kit::sentence(&error.message));
+            }
+        });
+        let rows = [
+            ("Appearance", appearance.upcast_ref()),
+            ("Approval popup", page.popup.list.upcast_ref()),
+            ("Allow a command with", page.approval.list.upcast_ref()),
+            (
+                "Sign out of this window after",
+                page.sign_out.list.upcast_ref(),
+            ),
+            ("Lock the vault after", page.auto_lock.list.upcast_ref()),
+            ("Master password", password.upcast_ref::<gtk::Widget>()),
+        ];
+        let column = kit::class(kit::column(0, &[]), "setp");
+        for (at, (name, control)) in rows.into_iter().enumerate() {
+            let label = kit::label(name, "");
+            label.set_hexpand(true);
+            control
+                .update_relation(&[gtk::accessible::Relation::LabelledBy(&[label.upcast_ref()])]);
+            let row = kit::row(12, &[label.upcast_ref(), control]);
+            column.append(&kit::class(row, if at == 0 { "set first" } else { "set" }));
+        }
+        page.page.set_child(Some(&column));
+        page.watch(|page| &page.popup, Setting::Popup);
+        page.watch(|page| &page.approval, Setting::Approval);
+        page.watch(|page| &page.sign_out, Setting::GuiSignOut);
+        page.watch(|page| &page.auto_lock, Setting::AutoLock);
+        page
+    }
+
+    pub fn widget(&self) -> &gtk::ScrolledWindow {
+        &self.page
+    }
+
+    fn watch<T: Copy + PartialEq + 'static>(
+        self: &Rc<Self>,
+        choice: fn(&Self) -> &Choice<T>,
+        setting: fn(T) -> Setting,
+    ) {
+        let page = Rc::downgrade(self);
+        choice(self).list.connect_selected_notify(move |_| {
+            let Some(page) = page.upgrade() else { return };
+            let Some(value) = choice(&page).picked() else {
+                return;
+            };
+            glib::spawn_future_local(async move { page.change(setting(value)).await });
+        });
+    }
+
+    pub async fn load(&self) -> Result<()> {
+        self.request(None).await
+    }
+
+    async fn change(&self, setting: Setting) {
+        if let Err(error) = self.request(Some(setting)).await {
+            self.app.toast(&kit::sentence(&error.message));
+            // Show the value that is still in force.
+            let _ = self.load().await;
+            return;
+        }
+        if let Setting::Approval(Approval::Password) = setting {
+            match polkit::install_hint() {
+                Ok(Some(hint)) => show_hint(&self.app, &hint),
+                Ok(None) => {}
+                Err(error) => self.app.toast(&kit::sentence(&error.message)),
+            }
+        }
+    }
+
+    async fn request(&self, change: Option<Setting>) -> Result<()> {
+        let config = |password| Request::Config { change, password };
+        let Reply::Settings { settings, popup } = self.app.send(config).await? else {
+            return Err(Error::version_mismatch());
+        };
+        let Settings {
+            auto_lock_minutes,
+            approval,
+            gui_sign_out_minutes,
+        } = settings;
+        self.popup.select(popup, popup_text);
+        self.approval.select(approval, approval_text);
+        self.sign_out.select(gui_sign_out_minutes, sign_out_text);
+        self.auto_lock.select(auto_lock_minutes, auto_lock_text);
+        Ok(())
+    }
+}
+
+/// Until this command runs, polkit cannot ask and every request is denied.
+fn show_hint(app: &Rc<App>, hint: &str) {
+    let command = hint.lines().last().unwrap_or(hint).trim().to_owned();
+    let alert = adw::AlertDialog::new(
+        Some("Install the polkit policy once"),
+        Some("Until you run this command in a terminal, every request is denied."),
+    );
+    let text = kit::wrapped(&command, "mono");
+    text.set_selectable(true);
+    alert.set_extra_child(Some(&text));
+    alert.add_response("close", "Close");
+    alert.add_response("copy", "Copy command");
+    alert.set_close_response("close");
+    let this = Rc::clone(app);
+    alert.connect_response(Some("copy"), move |_, _| {
+        this.window.clipboard().set_text(&command);
+        this.toast("Copied the command");
+    });
+    alert.present(Some(&app.window));
+}
+
+fn change_password(app: &Rc<App>) {
+    let (current, new, again) = (kit::password(), kit::password(), kit::password());
+    let problem = kit::problem();
+    let fields = kit::column(
+        12,
+        &[
+            kit::field(&kit::label("Current master password", "fl"), &current).upcast_ref(),
+            kit::field(&kit::label("New master password", "fl"), &new).upcast_ref(),
+            kit::field(&kit::label("Repeat the new password", "fl"), &again).upcast_ref(),
+            problem.upcast_ref(),
+        ],
+    );
+    let dialog = adw::Dialog::builder()
+        .title("Change the master password")
+        .build();
+    let cancel = kit::button("Cancel", "ghost");
+    let save = kit::button("Change password", "primary");
+    let body = kit::column(
+        18,
+        &[
+            kit::wrapped("Change the master password", "sh").upcast_ref(),
+            fields.upcast_ref(),
+            kit::row(
+                8,
+                &[
+                    kit::spacer().upcast_ref(),
+                    cancel.upcast_ref(),
+                    save.upcast_ref(),
+                ],
+            )
+            .upcast_ref(),
+        ],
+    );
+    kit::fill_dialog(&dialog, &body);
+    let closed = dialog.clone();
+    cancel.connect_clicked(move |_| {
+        closed.close();
+    });
+    let default = save.clone();
+    current.connect_changed(|entry| entry.remove_css_class("err"));
+    let (this, shown) = (Rc::clone(app), dialog.clone());
+    save.connect_clicked(move |save| {
+        if kit::text(&current).is_empty() {
+            current.grab_focus();
+            return kit::show_problem(&problem, "Enter the current master password.");
+        }
+        let password = kit::text(&new);
+        if password.is_empty() {
+            new.grab_focus();
+            return kit::show_problem(&problem, "The new master password is empty.");
+        }
+        if password != kit::text(&again) {
+            return kit::show_problem(&problem, "The passwords differ. Nothing was changed.");
+        }
+        kit::show_problem(&problem, "");
+        save.set_sensitive(false);
+        let (app, dialog, save) = (Rc::clone(&this), shown.clone(), save.clone());
+        let (current, problem) = (current.clone(), problem.clone());
+        glib::spawn_future_local(async move {
+            match app.change_password(kit::text(&current), password).await {
+                Ok(()) => {
+                    dialog.force_close();
+                    app.toast("Changed the master password. Older backups open with the old one");
+                }
+                Err(error) => {
+                    save.set_sensitive(true);
+                    if error.code == kit::REFUSED {
+                        let text = "Wrong current password. Nothing was changed.";
+                        current.add_css_class("err");
+                        kit::show_problem(&problem, text);
+                        kit::retry(&current);
+                    } else {
+                        kit::show_problem(&problem, &kit::sentence(&error.message));
+                    }
+                }
+            }
+        });
+    });
+    dialog.set_default_widget(Some(&default));
+    dialog.present(Some(&app.window));
+}

@@ -1,0 +1,60 @@
+name: ci
+on:
+  push:
+    branches: [main]
+  pull_request:
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo fmt --all --check
+      - run: cargo clippy --all-targets --all-features -- -D warnings
+      - run: cargo test
+      - run: scripts/skill.sh --check
+      - name: no GUI library in the core package
+        run: "! cargo tree --locked --package envault | grep -E 'gtk|gdk|glib|adwaita|ksni'"
+      - name: core production line ceiling
+        shell: bash
+        run: |
+          lines=$(find crates/envault/src -name '*.rs' -exec cat {} + | grep -c '[^[:space:]]')
+          echo "$lines production lines, ceiling 4700"
+          test "$lines" -le 4700
+  gui:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: sudo apt-get update && sudo apt-get install --yes libgtk-4-dev libadwaita-1-dev desktop-file-utils
+      - run: cargo clippy --package envault-gui --all-targets -- -D warnings
+      - run: cargo test --package envault-gui
+      - name: GUI line ceiling
+        shell: bash
+        run: |
+          lines=$(find crates/envault-gui/src -name '*.rs' -exec cat {} + | grep -c '[^[:space:]]')
+          echo "$lines lines, ceiling 2950"
+          test "$lines" -le 2950
+      - run: scripts/package.sh && scripts/package.sh envault-gui
+      - name: install both packages into an empty home
+        run: |
+          export HOME="$RUNNER_TEMP/home"
+          mkdir -p "$HOME"
+          ENVAULT_RELEASE_BASE="file://$PWD/dist" sh -s -- --gui < install.sh
+          "$HOME/.local/bin/envault-gui" --version
+          desktop-file-validate "$HOME/.local/share/applications/io.github.thanhbinh1905.envault.desktop"
+  installer:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: shellcheck install.sh scripts/package.sh scripts/skill.sh
+      - run: scripts/package.sh
+      - name: install the built release into an empty home
+        run: |
+          export HOME="$RUNNER_TEMP/home"
+          mkdir -p "$HOME/.claude"
+          ENVAULT_RELEASE_BASE="file://$PWD/dist" sh < install.sh
+          "$HOME/.local/bin/envault" --version
+          test -f "$HOME/.claude/skills/envault/SKILL.md"
+          test ! -e "$HOME/.local/bin/envault-gui"

@@ -1,0 +1,528 @@
+//! The main view: the sidebar, the list of secrets and the settings.
+
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+};
+
+use adw::prelude::*;
+use envault::{
+    error::{Error, Result},
+    ipc::{Reply, Request, Secret},
+    mapping::Mapping,
+    vault::Mode,
+};
+use gtk::{gio, glib, pango};
+
+use crate::{
+    app::App,
+    kit,
+    secret::Dialog,
+    settings::Page as SettingsPage,
+    tree::{self, Kind, Node},
+};
+
+pub struct Main {
+    app: Rc<App>,
+    bin: adw::BreakpointBin,
+    split: adw::OverlaySplitView,
+    pages: gtk::Stack,
+    search: gtk::Entry,
+    fold: gtk::Button,
+    list: gtk::ListView,
+    scroller: gtk::ScrolledWindow,
+    /// The list, or the note that nothing matches.
+    results: gtk::Stack,
+    nothing: gtk::Label,
+    settings: Rc<SettingsPage>,
+    secrets: RefCell<Vec<(String, Mode)>>,
+    held: RefCell<Vec<Mapping>>,
+    rows: RefCell<Option<gtk::TreeListModel>>,
+    is_narrow: Cell<bool>,
+}
+
+impl Main {
+    pub fn new(app: &Rc<App>) -> Rc<Self> {
+        let split = adw::OverlaySplitView::builder()
+            .show_sidebar(false)
+            .min_sidebar_width(190.0)
+            .max_sidebar_width(210.0)
+            .sidebar_width_fraction(0.22)
+            .build();
+        let search = gtk::Entry::builder()
+            .placeholder_text("Search")
+            .primary_icon_name("edit-find-symbolic")
+            .width_request(170)
+            .width_chars(8)
+            .margin_start(12)
+            .build();
+        search.update_property(&[gtk::accessible::Property::Label("Search")]);
+        let list = gtk::ListView::builder().single_click_activate(true).build();
+        list.update_property(&[gtk::accessible::Property::Label("Secrets by prefix")]);
+        let scroller = gtk::ScrolledWindow::builder()
+            .hscrollbar_policy(gtk::PolicyType::Never)
+            .child(&kit::class(list.clone(), "tree"))
+            .build();
+        let main = Rc::new(Self {
+            app: Rc::clone(app),
+            bin: adw::BreakpointBin::builder()
+                .width_request(520)
+                .height_request(300)
+                .child(&split)
+                .build(),
+            split,
+            pages: gtk::Stack::new(),
+            search: kit::class(search, "search"),
+            fold: kit::button("", "flat quiet"),
+            list,
+            scroller,
+            results: gtk::Stack::new(),
+            nothing: kit::label("", "dim"),
+            settings: SettingsPage::new(app),
+            secrets: RefCell::default(),
+            held: RefCell::default(),
+            rows: RefCell::default(),
+            is_narrow: Cell::new(false),
+        });
+        main.build();
+        main
+    }
+
+    pub fn widget(&self) -> &gtk::Widget {
+        self.bin.upcast_ref()
+    }
+
+    pub fn focus(&self) {
+        self.search.grab_focus();
+    }
+
+    fn build(self: &Rc<Self>) {
+        let clear = kit::button("Clear search", "link");
+        clear.set_halign(gtk::Align::Center);
+        let search = self.search.clone();
+        clear.connect_clicked(move |_| search.set_text(""));
+        self.nothing.set_xalign(0.5);
+        let nothing = kit::column(4, &[self.nothing.upcast_ref(), clear.upcast_ref()]);
+        nothing.set_valign(gtk::Align::Center);
+        self.results.add_named(&self.scroller, Some("list"));
+        self.results.add_named(&nothing, Some("nothing"));
+        self.pages.add_named(&self.results, Some("Secrets"));
+        self.pages
+            .add_named(self.settings.widget(), Some("Settings"));
+
+        let title = kit::label("Secrets", "ttl");
+        let content = adw::ToolbarView::builder().content(&self.pages).build();
+        content.add_top_bar(&self.header(&title));
+        self.split.set_content(Some(&content));
+        self.split.set_sidebar(Some(&self.sidebar(&title)));
+
+        self.list.set_factory(Some(&self.factory()));
+        let main = Rc::downgrade(self);
+        self.list.connect_activate(move |_, position| {
+            let Some(main) = main.upgrade() else { return };
+            let rows = main.rows.borrow().clone();
+            let Some(row) = rows.and_then(|rows| rows.row(position)) else {
+                return;
+            };
+            if row.is_expandable() {
+                row.set_expanded(!row.is_expanded());
+            } else if let Some(node) = node(&row) {
+                Dialog::show(
+                    &main.app,
+                    &node.path,
+                    main.mode(&node.path),
+                    &main.held(&node.path),
+                );
+            }
+        });
+        let main = Rc::downgrade(self);
+        self.search.connect_changed(move |_| {
+            if let Some(main) = main.upgrade() {
+                main.fill(false);
+            }
+        });
+    }
+
+    fn header(self: &Rc<Self>, title: &gtk::Label) -> adw::HeaderBar {
+        let toggle = kit::icon_button("sidebar-show", "Show the sidebar");
+        let split = self.split.clone();
+        toggle.connect_clicked(move |_| split.set_show_sidebar(!split.shows_sidebar()));
+        let button = toggle.clone();
+        self.split.connect_show_sidebar_notify(move |split| {
+            let verb = if split.shows_sidebar() {
+                "Hide"
+            } else {
+                "Show"
+            };
+            kit::set_name(&button, &format!("{verb} the sidebar"));
+        });
+        let lock = kit::icon_button("system-lock-screen", "Lock the vault");
+        let app = Rc::clone(&self.app);
+        lock.connect_clicked(move |_| {
+            let app = Rc::clone(&app);
+            glib::spawn_future_local(async move { app.lock().await });
+        });
+        let add = kit::button("Add secret", "primary");
+        let app = Rc::clone(&self.app);
+        add.connect_clicked(move |_| Dialog::add(&app));
+        let main = Rc::downgrade(self);
+        self.fold.connect_clicked(move |_| {
+            if let Some(main) = main.upgrade() {
+                main.fold_all();
+            }
+        });
+
+        let header = adw::HeaderBar::builder()
+            .show_title(false)
+            .show_start_title_buttons(false)
+            .build();
+        header.pack_start(&toggle);
+        header.pack_start(title);
+        header.pack_start(&self.search);
+        header.pack_end(&lock);
+        header.pack_end(&add);
+        header.pack_end(&self.fold);
+        for (widget, name) in [
+            (self.search.upcast_ref::<gtk::Widget>(), "visible"),
+            (add.upcast_ref(), "visible"),
+        ] {
+            let pages = &self.pages;
+            pages
+                .bind_property("visible-child-name", widget, name)
+                .transform_to(|_, page: &str| Some(page == "Secrets"))
+                .sync_create()
+                .build();
+        }
+        let main = Rc::downgrade(self);
+        self.pages.connect_visible_child_name_notify(move |_| {
+            if let Some(main) = main.upgrade() {
+                main.show_fold();
+            }
+        });
+
+        let limit = adw::BreakpointCondition::new_length(
+            adw::BreakpointConditionLengthType::MaxWidth,
+            640.0,
+            adw::LengthUnit::Px,
+        );
+        let narrow = adw::Breakpoint::new(limit);
+        narrow.add_setter(&self.split, "collapsed", Some(&true.to_value()));
+        narrow.add_setter(&add, "label", Some(&"Add".to_value()));
+        narrow.add_setter(&self.search, "width-request", Some(&90.to_value()));
+        for (is_narrow, signal) in [(true, "apply"), (false, "unapply")] {
+            let main = Rc::downgrade(self);
+            narrow.connect_local(signal, false, move |_| {
+                if let Some(main) = main.upgrade() {
+                    main.is_narrow.set(is_narrow);
+                    main.show_fold();
+                }
+                None
+            });
+        }
+        self.bin.add_breakpoint(narrow);
+        header
+    }
+
+    fn sidebar(self: &Rc<Self>, title: &gtk::Label) -> adw::ToolbarView {
+        let tabs = gtk::ListBox::builder()
+            .selection_mode(gtk::SelectionMode::Browse)
+            .margin_top(6)
+            .build();
+        for (icon, name) in [
+            ("dialog-password", "Secrets"),
+            ("emblem-system", "Settings"),
+        ] {
+            let image = gtk::Image::from_icon_name(&format!("{icon}-symbolic"));
+            let tab = kit::row(11, &[image.upcast_ref(), kit::label(name, "").upcast_ref()]);
+            tabs.append(&gtk::ListBoxRow::builder().child(&tab).build());
+        }
+        let (main, title) = (Rc::downgrade(self), title.clone());
+        tabs.connect_row_selected(move |_, row| {
+            let (Some(main), Some(row)) = (main.upgrade(), row) else {
+                return;
+            };
+            let page = ["Secrets", "Settings"][row.index().clamp(0, 1) as usize];
+            main.pages.set_visible_child_name(page);
+            title.set_label(page);
+            if main.split.is_collapsed() {
+                main.split.set_show_sidebar(false);
+            }
+        });
+        tabs.select_row(tabs.row_at_index(0).as_ref());
+
+        let brand = kit::row(
+            9,
+            &[
+                kit::logo(26).upcast_ref(),
+                kit::label("envault", "ttl").upcast_ref(),
+            ],
+        );
+        brand.set_margin_start(12);
+        let header = adw::HeaderBar::builder()
+            .show_title(false)
+            .show_start_title_buttons(false)
+            .show_end_title_buttons(false)
+            .build();
+        header.pack_start(&brand);
+        let sidebar = adw::ToolbarView::builder().content(&tabs).build();
+        sidebar.add_top_bar(&header);
+        kit::class(sidebar, "side")
+    }
+
+    /// Reads the vault through the daemon and shows what changed.
+    pub async fn load(self: &Rc<Self>) -> Result<()> {
+        let app = &self.app;
+        let Reply::Names(secrets) = app.send(|_| Request::List).await? else {
+            return Err(Error::version_mismatch());
+        };
+        let Reply::Approvals { held, .. } = app.send(|_| Request::Approvals).await? else {
+            return Err(Error::version_mismatch());
+        };
+        self.settings.load().await?;
+        let is_same = *self.secrets.borrow() == secrets && *self.held.borrow() == held;
+        if is_same && self.rows.borrow().is_some() {
+            return Ok(());
+        }
+        self.secrets.replace(secrets);
+        self.held.replace(held);
+        self.fill(true);
+        Ok(())
+    }
+
+    pub fn held(&self, path: &str) -> Vec<Mapping> {
+        let held = self.held.borrow();
+        let held = held.iter().filter(|mapping| mapping.secret == path);
+        held.cloned().collect()
+    }
+
+    pub fn mode(&self, path: &str) -> Mode {
+        let secrets = self.secrets.borrow();
+        let found = secrets.iter().find(|(name, _)| name == path);
+        found.map_or(Mode::Always, |(_, mode)| *mode)
+    }
+
+    fn fill(self: &Rc<Self>, keep_place: bool) {
+        let wanted = self.search.text();
+        let wanted = wanted.trim();
+        let nodes = if wanted.is_empty() {
+            self.list.remove_css_class("flat");
+            tree::build(&self.secrets.borrow())
+        } else {
+            self.list.add_css_class("flat");
+            tree::find(&self.secrets.borrow(), wanted)
+        };
+        let page = if nodes.is_empty() { "nothing" } else { "list" };
+        self.results.set_visible_child_name(page);
+        self.nothing.set_label(&if wanted.is_empty() {
+            "The vault holds no secrets".to_owned()
+        } else {
+            format!("No secret matches “{wanted}”")
+        });
+        let clear = self.nothing.next_sibling();
+        clear.inspect(|clear| clear.set_visible(!wanted.is_empty()));
+
+        let place = self.scroller.vadjustment();
+        let top = place.value();
+        let rows = gtk::TreeListModel::new(store(&nodes), false, false, |item| {
+            match &node_of(item)?.kind {
+                Kind::Prefix { nodes, .. } => Some(store(nodes).upcast()),
+                Kind::Secret(_) => None,
+            }
+        });
+        let mut position = 0;
+        while let Some(row) = rows.row(position) {
+            self.open_row(&row);
+            position += 1;
+        }
+        self.list
+            .set_model(Some(&gtk::NoSelection::new(Some(rows.clone()))));
+        self.rows.replace(Some(rows));
+        self.show_fold();
+        if keep_place {
+            glib::idle_add_local_once(move || place.set_value(top));
+        }
+    }
+
+    /// Opens a prefix unless the User closed it.
+    fn open_row(&self, row: &gtk::TreeListRow) {
+        let is_closed = node(row).is_some_and(|node| self.app.closed.borrow().contains(&node.path));
+        if row.is_expandable() && !is_closed {
+            row.set_expanded(true);
+        }
+    }
+
+    fn opened_or_closed(&self, row: &gtk::TreeListRow) {
+        let Some(node) = node(row) else { return };
+        if row.is_expanded() {
+            self.app.closed.borrow_mut().remove(&node.path);
+            let mut child = 0;
+            while let Some(row) = row.child_row(child) {
+                self.open_row(&row);
+                child += 1;
+            }
+        } else {
+            self.app.closed.borrow_mut().insert(node.path.clone());
+        }
+        self.show_fold();
+    }
+
+    fn fold_all(self: &Rc<Self>) {
+        let is_open = self.app.closed.borrow().is_empty();
+        self.app.closed.borrow_mut().clear();
+        if is_open {
+            let mut open = tree::build(&self.secrets.borrow());
+            while let Some(node) = open.pop() {
+                if let Kind::Prefix { nodes, .. } = &node.kind {
+                    self.app.closed.borrow_mut().insert(node.path.clone());
+                    open.extend(nodes.iter().cloned());
+                }
+            }
+        }
+        self.fill(false);
+    }
+
+    fn show_fold(&self) {
+        let is_open = self.app.closed.borrow().is_empty();
+        let (text, icon) = if is_open {
+            ("Collapse all", "pan-up-symbolic")
+        } else {
+            ("Expand all", "pan-down-symbolic")
+        };
+        if self.is_narrow.get() {
+            self.fold.set_icon_name(icon);
+        } else {
+            self.fold.set_label(text);
+        }
+        kit::set_name(&self.fold, text);
+        let is_tree = self.search.text().trim().is_empty() && !self.secrets.borrow().is_empty();
+        let is_list = self.pages.visible_child_name().as_deref() == Some("Secrets");
+        self.fold.set_visible(is_tree && is_list);
+    }
+
+    fn factory(self: &Rc<Self>) -> gtk::SignalListItemFactory {
+        let factory = gtk::SignalListItemFactory::new();
+        factory.connect_setup(|_, item| {
+            if let Some(item) = item.downcast_ref::<gtk::ListItem>() {
+                item.set_child(Some(&gtk::TreeExpander::new()));
+            }
+        });
+        let watched = Rc::new(RefCell::new(std::collections::HashMap::new()));
+        let (main, handlers) = (Rc::downgrade(self), Rc::clone(&watched));
+        factory.connect_bind(move |_, item| {
+            let Some(main) = main.upgrade() else { return };
+            let Some((item, expander, row)) = parts(item) else {
+                return;
+            };
+            let Some(node) = node(&row) else { return };
+            expander.set_list_row(Some(&row));
+            expander.set_child(Some(&main.line(&node)));
+            if row.is_expandable() {
+                let main = Rc::downgrade(&main);
+                let handler = row.connect_expanded_notify(move |row| {
+                    if let Some(main) = main.upgrade() {
+                        main.opened_or_closed(row);
+                    }
+                });
+                handlers.borrow_mut().insert(item, (row, handler));
+            }
+        });
+        factory.connect_unbind(move |_, item| {
+            let Some((item, expander, _)) = parts(item) else {
+                return;
+            };
+            if let Some((row, handler)) = watched.borrow_mut().remove(&item) {
+                row.disconnect(handler);
+            }
+            expander.set_child(None::<&gtk::Widget>);
+            expander.set_list_row(None);
+        });
+        factory
+    }
+
+    fn line(self: &Rc<Self>, node: &Rc<Node>) -> gtk::Box {
+        let line = match &node.kind {
+            Kind::Prefix { count, .. } => kit::row(
+                9,
+                &[
+                    kit::label(&node.name, "pfx").upcast_ref(),
+                    kit::label(&count.to_string(), "n").upcast_ref(),
+                ],
+            ),
+            Kind::Secret(mode) => {
+                let name = kit::label(&node.name, "mono strong");
+                if !self.search.text().trim().is_empty() {
+                    let prefix = node.path.strip_suffix(&node.name).unwrap_or_default();
+                    let light = format!("<span weight=\"normal\" alpha=\"72%\">{prefix}</span>");
+                    name.set_markup(&format!("{light}{}", node.name));
+                }
+                // The name takes the width that is left, and the tooltip holds all of it.
+                name.set_ellipsize(pango::EllipsizeMode::Middle);
+                name.set_width_chars(8);
+                name.set_max_width_chars(8);
+                name.set_hexpand(true);
+                let state = if self.held(&node.path).is_empty() {
+                    kit::label(kit::mode_text(*mode), "mode")
+                } else {
+                    kit::label("Allowed until lock", "okw")
+                };
+                let copy = kit::icon_button("edit-copy", &format!("Copy {}", node.path));
+                let (main, path) = (Rc::downgrade(self), node.path.clone());
+                copy.connect_clicked(move |_| {
+                    if let Some(main) = main.upgrade() {
+                        main.copy(path.clone());
+                    }
+                });
+                kit::row(
+                    10,
+                    &[name.upcast_ref(), state.upcast_ref(), copy.upcast_ref()],
+                )
+            }
+        };
+        line.set_hexpand(true);
+        line.set_tooltip_text(Some(&node.path));
+        line
+    }
+
+    fn copy(&self, path: String) {
+        let app = Rc::clone(&self.app);
+        glib::spawn_future_local(async move {
+            match value(&app, &path).await {
+                Ok(value) => app.copy(&value, &path),
+                Err(error) => app.toast(&kit::sentence(&error.message)),
+            }
+        });
+    }
+}
+
+pub async fn value(app: &Rc<App>, path: &str) -> Result<Secret> {
+    let show = |password| Request::Show {
+        name: path.to_owned(),
+        password,
+    };
+    match app.send(show).await? {
+        Reply::Value(value) => Ok(value),
+        _ => Err(Error::version_mismatch()),
+    }
+}
+
+fn parts(item: &glib::Object) -> Option<(gtk::ListItem, gtk::TreeExpander, gtk::TreeListRow)> {
+    let item = item.downcast_ref::<gtk::ListItem>()?;
+    let expander = item.child()?.downcast().ok()?;
+    Some((item.clone(), expander, item.item()?.downcast().ok()?))
+}
+
+fn store(nodes: &[Rc<Node>]) -> gio::ListStore {
+    let items = nodes
+        .iter()
+        .map(|node| glib::BoxedAnyObject::new(Rc::clone(node)));
+    items.collect()
+}
+
+fn node(row: &gtk::TreeListRow) -> Option<Rc<Node>> {
+    node_of(&row.item()?)
+}
+
+fn node_of(item: &glib::Object) -> Option<Rc<Node>> {
+    let item = item.downcast_ref::<glib::BoxedAnyObject>()?;
+    Some(Rc::clone(&item.borrow::<Rc<Node>>()))
+}

@@ -1,0 +1,681 @@
+use std::{
+    collections::BTreeMap,
+    convert::Infallible,
+    env,
+    ffi::OsString,
+    fmt::Write as _,
+    fs,
+    io::{self, IsTerminal, Read, Write},
+    path::PathBuf,
+};
+
+use clap::{Parser, Subcommand, ValueEnum};
+use nix::sys::stat::{Mode as FileMode, umask};
+use zeroize::Zeroizing;
+
+use crate::{
+    axi, child, client, daemon, dotenv,
+    error::{Error, Result},
+    files, install,
+    ipc::{Need, Question, Reply, Request, Secret, State},
+    manifest::{self, Manifest},
+    polkit,
+    popup::{self, Popup},
+    vault::{self, Approval, Mode, Setting, Settings},
+};
+
+#[derive(Parser)]
+#[command(
+    name = "envault",
+    version,
+    about = "A local encrypted secret store",
+    disable_help_subcommand = true
+)]
+struct Cli {
+    #[command(subcommand)]
+    command: Command,
+}
+
+#[derive(Subcommand)]
+enum Command {
+    /// Run a command with the secrets that envault.toml or -s names, after you allow it
+    Run {
+        /// Use this secret, or '<prefix>/*', instead of the list in envault.toml; repeatable
+        #[arg(short = 's', value_name = "[VAR=]SECRET")]
+        secrets: Vec<String>,
+        #[arg(last = true, required = true)]
+        command: Vec<OsString>,
+    },
+    /// Store the values of a .env file and write envault.toml in this folder
+    Import {
+        file: PathBuf,
+        /// The prefix of the secret names; the folder's name by default
+        #[arg(long = "as", value_name = "NAME")]
+        prefix: Option<String>,
+    },
+    /// Answer the open requests of `run` in this terminal
+    Approve {
+        /// Print the approvals in force
+        #[arg(long)]
+        list: bool,
+        /// End the approvals that cover this secret
+        #[arg(long, value_name = "NAME", conflicts_with = "list", value_parser = full_name)]
+        revoke: Option<String>,
+    },
+    /// Store a secret; asks for the value without showing it
+    Set {
+        /// <prefix>/<NAME>, such as shop/prod/STRIPE_KEY; without a prefix it asks for one
+        name: String,
+        /// Read the value from standard input
+        #[arg(long)]
+        stdin: bool,
+    },
+    /// List the secret names and their ask modes
+    List,
+    /// Show the state of the daemon and the vault
+    Status,
+    /// Open the vault until `lock`, logout or shutdown
+    Unlock,
+    /// Lock the vault and wipe its values from memory
+    Lock,
+    /// Print the value of a secret
+    Show {
+        #[arg(value_parser = full_name)]
+        name: String,
+    },
+    /// Delete a secret
+    Remove {
+        #[arg(value_parser = full_name)]
+        name: String,
+    },
+    /// Change the master password
+    Password,
+    /// Set when `run` asks before it uses a secret
+    Mode {
+        #[arg(required = true, value_parser = full_name)]
+        names: Vec<String>,
+        mode: Mode,
+    },
+    /// Show the settings, or change one
+    Config {
+        #[arg(requires = "value")]
+        key: Option<Key>,
+        /// auto-lock: `off` or minutes without use; approval: `button` or `password`;
+        /// gui-sign-out: 5, 15 or 60 minutes without use, or `lock`; popup: `system` or `app`
+        value: Option<String>,
+    },
+    /// Copy the encrypted vault to a new file
+    Backup { file: PathBuf },
+    /// Replace the vault with a backup
+    Restore { file: PathBuf },
+    #[command(
+        about = axi::DESCRIPTION,
+        hide = true,
+        disable_help_subcommand = true,
+        args_conflicts_with_subcommands = true,
+        override_usage = axi::USAGE,
+        after_help = axi::EXAMPLES
+    )]
+    Axi {
+        /// Print the version
+        #[arg(short, short_alias = 'V', long)]
+        version: bool,
+        #[command(subcommand)]
+        command: Option<axi::Command>,
+    },
+    #[command(name = "_daemon", hide = true)]
+    Daemon,
+    #[command(name = "_install", hide = true)]
+    Install,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum Key {
+    /// When the vault locks itself
+    AutoLock,
+    /// How you allow a command: Allow button, or the password of your Linux user
+    Approval,
+    /// When the app asks for the master password again
+    GuiSignOut,
+    /// Who shows the Allow button: zenity, or the app if it is installed
+    Popup,
+}
+
+/// Returns the exit code.
+pub fn run(user_umask: FileMode) -> Result<u8> {
+    let cli = match Cli::try_parse() {
+        Ok(cli) => cli,
+        Err(error) if env::args_os().nth(1).is_some_and(|first| first == "axi") => {
+            return axi::usage_error(&error);
+        }
+        Err(error) => error.exit(),
+    };
+    let done = match cli.command {
+        Command::Run { secrets, command } => return run_command(command, secrets, user_umask),
+        Command::Axi { version: true, .. } => print(concat!(env!("CARGO_PKG_VERSION"), "\n")),
+        Command::Axi { command, .. } => return axi::run(command, user_umask),
+        Command::Import { file, prefix } => import(file, prefix, user_umask),
+        Command::Approve { list, revoke } => match revoke {
+            Some(name) => {
+                client::request(&Request::Revoke { name: name.clone() })?;
+                print(&format!("Ended the approvals that cover {name}.\n"))
+            }
+            None if list => list_approvals(),
+            None => approve(),
+        },
+        Command::Daemon => daemon::run(),
+        Command::Install => install::install(),
+        Command::Set { name, stdin } => set(name, stdin),
+        Command::List => list(),
+        Command::Status => status(),
+        Command::Unlock => unlock(),
+        Command::Lock => match client::request(&Request::Lock)? {
+            Reply::Done => print("Locked.\n"),
+            Reply::Unchanged => print("The vault is already locked.\n"),
+            _ => Err(Error::version_mismatch()),
+        },
+        Command::Show { name } => show(name),
+        Command::Remove { name } => {
+            Prompt::terminal().request(|answers| Request::Remove {
+                name: name.clone(),
+                password: answers.password.clone(),
+            })?;
+            print(&format!("Removed {name}.\n"))
+        }
+        Command::Password => {
+            Prompt::terminal().request(|answers| Request::Password {
+                password: answers.password.clone(),
+                new_password: answers.new_password.clone(),
+            })?;
+            print("Changed the master password. Older backups still open with the old one.\n")
+        }
+        Command::Mode { names, mode } => {
+            Prompt::terminal().request(|answers| Request::Mode {
+                names: names.clone(),
+                mode,
+                password: answers.password.clone(),
+            })?;
+            print(&format!(
+                "Ask mode is now {}: {}\n",
+                mode.name(),
+                names.join(", ")
+            ))
+        }
+        Command::Config { key, value } => config(key.zip(value)),
+        Command::Backup { file } => backup(file),
+        Command::Restore { file } => restore(file),
+    };
+    done.map(|()| 0)
+}
+
+fn full_name(name: &str) -> std::result::Result<String, Infallible> {
+    Ok(vault::full_name(name))
+}
+
+fn run_command(command: Vec<OsString>, secrets: Vec<String>, user_umask: FileMode) -> Result<u8> {
+    let values = client::run(command.clone(), secrets, |asked| {
+        eprintln!(
+            "envault: waiting for your approval to use {}. Answer the dialog. If none \
+             appears, run `envault approve` in a terminal.",
+            asked.join(", ")
+        );
+    })?;
+    child::run(
+        &command,
+        &values,
+        user_umask,
+        child::Masking::ExceptTerminal,
+    )
+}
+
+fn import(file: PathBuf, prefix: Option<String>, user_umask: FileMode) -> Result<()> {
+    let folder = env::current_dir()?;
+    let bytes = files::read(&file).map_err(|error| Error::file("read", &file, error))?;
+    let in_file = |problem: String| Error::needs_fix(format!("{}: {problem}", file.display()));
+    let bytes = Zeroizing::new(bytes);
+    let text = std::str::from_utf8(&bytes).map_err(|_| in_file("not UTF-8 text".into()))?;
+    let entries = dotenv::parse(text).map_err(|error| in_file(error.message))?;
+    let (entries, empty): (Vec<_>, Vec<_>) = entries
+        .into_iter()
+        .partition(|(_, value)| !value.is_empty());
+    if entries.is_empty() {
+        return Err(in_file("holds no values".into()));
+    }
+
+    let mut manifest = Manifest::read(&folder)?.unwrap_or_default();
+    let is_given = prefix.is_some();
+    let prefix = match prefix.or_else(|| manifest.prefix()) {
+        Some(prefix) => prefix,
+        None => {
+            let name = folder.file_name().unwrap_or_default().to_string_lossy();
+            vault::check_name(&format!("{name}/X")).map_err(|_| {
+                Error::needs_fix(format!(
+                    "the folder name {name:?} cannot start a secret name. Use `--as <name>`."
+                ))
+            })?;
+            name.into_owned()
+        }
+    };
+    let prefix_is_chosen = is_given || manifest.uses(&prefix);
+    let mut secrets = BTreeMap::new();
+    let mut names = Vec::new();
+    for (variable, value) in entries {
+        let name = format!("{prefix}/{variable}");
+        vault::check_name(&name)?;
+        vault::check_value(&value)
+            .map_err(|error| in_file(format!("{variable}: {}", error.message)))?;
+        names.push(name.clone());
+        secrets.insert(name, value);
+    }
+    manifest.add(&names)?;
+
+    client::ensure_installed()?;
+    let reply = Prompt::terminal().request(|answers| Request::Import {
+        secrets: secrets.clone(),
+        prefix_is_chosen,
+        password: answers.password_to_replace.clone(),
+        new_password: answers.new_password.clone(),
+    })?;
+    let Reply::Imported { added, replaced } = reply else {
+        return Err(Error::version_mismatch());
+    };
+    umask(user_umask);
+    let path = folder.join(manifest::FILE);
+    fs::write(&path, manifest.text()).map_err(|error| Error::file("write", &path, error))?;
+
+    let mut text = format!(
+        "Imported {} under {prefix}/: {added} new, {replaced} replaced.\n",
+        count(names.len(), "secret")
+    );
+    if !empty.is_empty() {
+        let empty: Vec<_> = empty.iter().map(|(name, _)| name.as_str()).collect();
+        let _ = writeln!(text, "Skipped without a value: {}.", empty.join(", "));
+    }
+    let _ = writeln!(
+        text,
+        "{} names them for `envault run`. {} still holds the values; delete it when you no \
+         longer need it.",
+        manifest::FILE,
+        file.display()
+    );
+    print(&text)
+}
+
+fn approve() -> Result<()> {
+    let prompt = Prompt::terminal();
+    if !prompt.available {
+        return Err(Error::general(
+            "this command asks for your answer. Run it in a terminal.",
+        ));
+    }
+    let mut questions = open_questions()?;
+    if questions.iter().any(|open| !open.unresolved.is_empty()) {
+        prompt.unlock()?;
+        questions = open_questions()?;
+    }
+    if questions.is_empty() {
+        return print("No request is open.\n");
+    }
+    for question in questions {
+        let state = if question.denied {
+            "\nDenied before."
+        } else {
+            ""
+        };
+        print(&format!("{}{state}\n\n", question.text()))?;
+        let id = question.id;
+        let answer = read_line("Allow? y (yes), n (no) or Enter (later): ")?;
+        match answer.to_lowercase().as_str() {
+            "y" | "yes" => {
+                let reply = prompt.request(|_| Request::Allow {
+                    id,
+                    shown: question.secrets.clone(),
+                })?;
+                print(match reply {
+                    Reply::Allowed { received: true } => "Allowed.\n",
+                    _ => "Allowed. Run the same command again within 10 minutes.\n",
+                })?;
+            }
+            "n" | "no" => {
+                client::request(&Request::Deny { id })?;
+                print("Denied.\n")?;
+            }
+            _ => print("Left open.\n")?,
+        }
+    }
+    Ok(())
+}
+
+fn open_questions() -> Result<Vec<Question>> {
+    match client::request(&Request::Pending)? {
+        Reply::Pending(questions) => Ok(questions),
+        _ => Err(Error::version_mismatch()),
+    }
+}
+
+fn read_line(question: &str) -> Result<String> {
+    print(question)?;
+    io::stdout().flush()?;
+    let mut line = String::new();
+    io::stdin().read_line(&mut line)?;
+    Ok(line.trim().to_owned())
+}
+
+fn list_approvals() -> Result<()> {
+    let Reply::Approvals { held, next_runs } = client::request(&Request::Approvals)? else {
+        return Err(Error::version_mismatch());
+    };
+    let mut text = String::new();
+    for name in &held {
+        let _ = writeln!(text, "{name}  until the vault locks");
+    }
+    for run in &next_runs {
+        let _ = writeln!(text, "one run of {run}");
+    }
+    if text.is_empty() {
+        text.push_str("No approval is in force.\n");
+    }
+    print(&text)
+}
+
+fn set(name: String, stdin: bool) -> Result<()> {
+    let mut full = vault::full_name(&name);
+    vault::check_name(&full)?;
+    if full != name && io::stdin().is_terminal() {
+        let prefix = read_line(&format!("Prefix (Enter = {}): ", vault::DEFAULT_PREFIX))?;
+        if !prefix.is_empty() {
+            full = format!("{prefix}/{name}");
+            vault::check_name(&full)?;
+        }
+    }
+    let name = full;
+    let prompt = Prompt {
+        available: stdin || io::stdin().is_terminal(),
+    };
+    if !prompt.available {
+        return Err(Error::general(
+            "no terminal to ask for the value. Use --stdin to read it from a pipe.",
+        ));
+    }
+    client::ensure_installed()?;
+    let value = if stdin {
+        value_from_stdin()?
+    } else {
+        prompt.ask(&format!("Value of {name}"))?
+    };
+    vault::check_value(&value)?;
+    let reply = prompt.request(|answers| Request::Set {
+        name: name.clone(),
+        value: value.clone(),
+        password: answers.password_to_replace.clone(),
+        new_password: answers.new_password.clone(),
+    })?;
+    match reply {
+        Reply::Replaced => print(&format!("Replaced {name}.\n")),
+        _ => print(&format!("Stored {name}.\n")),
+    }
+}
+
+/// Drops one line end, which `echo` and most tools add.
+fn value_from_stdin() -> Result<Secret> {
+    let mut bytes = Zeroizing::new(Vec::with_capacity(64 * 1024));
+    io::stdin()
+        .take(files::MAX_VAULT_BYTES as u64)
+        .read_to_end(&mut bytes)?;
+    let text =
+        std::str::from_utf8(&bytes).map_err(|_| Error::needs_fix("the value is not UTF-8 text"))?;
+    let text = text.strip_suffix('\n').unwrap_or(text);
+    let text = text.strip_suffix('\r').unwrap_or(text);
+    Ok(Zeroizing::new(text.to_owned()))
+}
+
+fn list() -> Result<()> {
+    let Reply::Names(names) = Prompt::terminal().request(|_| Request::List)? else {
+        return Err(Error::version_mismatch());
+    };
+    if names.is_empty() {
+        return print("The vault holds no secrets.\n");
+    }
+    let width = names.iter().map(|(name, _)| name.len()).max().unwrap_or(0);
+    let mut text = String::new();
+    for (name, mode) in names {
+        let _ = writeln!(text, "{name:width$}  {}", mode.name());
+    }
+    print(&text)
+}
+
+fn status() -> Result<()> {
+    let (daemon, vault) = state()?;
+    print(&format!("daemon: {daemon}\nvault: {}\n", vault.name()))
+}
+
+pub const RUNNING: &str = "running";
+
+pub fn state() -> Result<(&'static str, State)> {
+    if client::connect()?.is_none() && !install::is_enabled()? {
+        let vault = match files::read_optional(&files::vault_path()?)? {
+            Some(_) => State::Locked,
+            None => State::None,
+        };
+        return Ok(("not installed", vault));
+    }
+    match client::request(&Request::Status)? {
+        Reply::Status(vault) => Ok((RUNNING, vault)),
+        _ => Err(Error::version_mismatch()),
+    }
+}
+
+fn unlock() -> Result<()> {
+    let reply = client::request(&Request::Unlock { password: None })?;
+    if let Reply::Need(_) = reply {
+        Prompt::terminal().unlock()?;
+        return print("Unlocked.\n");
+    }
+    print("The vault is already unlocked.\n")
+}
+
+fn show(name: String) -> Result<()> {
+    let reply = Prompt::terminal().request(|answers| Request::Show {
+        name: name.clone(),
+        password: answers.password.clone(),
+    })?;
+    let Reply::Value(value) = reply else {
+        return Err(Error::version_mismatch());
+    };
+    let mut line = Zeroizing::new(String::with_capacity(value.len() + 1));
+    line.push_str(&value);
+    line.push('\n');
+    print(&line)
+}
+
+fn config(change: Option<(Key, String)>) -> Result<()> {
+    let change = change
+        .map(|(key, value)| parse_setting(key, &value))
+        .transpose()?;
+    let reply = Prompt::terminal().request(|answers| Request::Config {
+        change,
+        password: answers.password.clone(),
+    })?;
+    let Reply::Settings {
+        settings:
+            Settings {
+                auto_lock_minutes,
+                approval,
+                gui_sign_out_minutes,
+            },
+        popup,
+    } = reply
+    else {
+        return Err(Error::version_mismatch());
+    };
+    let time = |minutes: Option<u32>, none: &str| {
+        minutes.map_or(none.to_owned(), |minutes| count(minutes as usize, "minute"))
+    };
+    let auto_lock = time(auto_lock_minutes, "off");
+    let sign_out = time(gui_sign_out_minutes, "lock");
+    let (approval, hint) = match approval {
+        Approval::Button => ("button", None),
+        Approval::Password => ("password", polkit::install_hint()?),
+    };
+    let hint = hint.map_or(String::new(), |hint| format!("\n{hint}\n"));
+    let missing = if popup == Popup::App && !popup::app()?.exists() {
+        "\nThe app is not installed, so the system dialogs still ask.\n"
+    } else {
+        ""
+    };
+    let popup = popup.name();
+    print(&format!(
+        "auto-lock: {auto_lock}\napproval: {approval}\ngui-sign-out: {sign_out}\n\
+         popup: {popup}\n{hint}{missing}"
+    ))
+}
+
+fn parse_setting(key: Key, value: &str) -> Result<Setting> {
+    match key {
+        Key::AutoLock => {
+            let minutes = match value {
+                "off" => None,
+                // Zero is outside the allowed range, so `check` explains the allowed values.
+                _ => Some(value.parse().unwrap_or(0)),
+            };
+            Setting::AutoLock(minutes).check()
+        }
+        Key::Approval => match Approval::from_str(value, false) {
+            Ok(approval) => Ok(Setting::Approval(approval)),
+            Err(_) => Err(Error::needs_fix("approval must be `button` or `password`")),
+        },
+        Key::GuiSignOut => {
+            let minutes = match value {
+                "lock" => None,
+                _ => Some(value.parse().unwrap_or(0)),
+            };
+            Setting::GuiSignOut(minutes).check()
+        }
+        Key::Popup => match Popup::from_str(value, false) {
+            Ok(popup) => Ok(Setting::Popup(popup)),
+            Err(_) => Err(Error::needs_fix("popup must be `system` or `app`")),
+        },
+    }
+}
+
+fn backup(file: PathBuf) -> Result<()> {
+    let (_, sealed) = client::request_with_file(&Request::Backup, &[])?;
+    files::create_new(&file, &sealed).map_err(|error| Error::file("create", &file, error))?;
+    print(&format!(
+        "Backed up the vault to {}. Your current master password opens it.\n",
+        file.display()
+    ))
+}
+
+fn restore(file: PathBuf) -> Result<()> {
+    let sealed = files::read(&file).map_err(|error| Error::file("read", &file, error))?;
+    let prompt = Prompt::terminal();
+    prompt.check()?;
+    client::ensure_installed()?;
+    let password = prompt.ask("Password of the backup")?;
+    let (reply, _) = client::request_with_file(&Request::Restore { password }, &sealed)?;
+    let Reply::Restored { secrets, kept_old } = reply else {
+        return Err(Error::version_mismatch());
+    };
+    let old = if kept_old {
+        " The previous vault is now vault.age.before-restore."
+    } else {
+        ""
+    };
+    print(&format!(
+        "Restored {}.{old} The vault is locked.\n",
+        count(secrets, "secret")
+    ))
+}
+
+#[derive(Default)]
+struct Answers {
+    password: Option<Secret>,
+    password_to_replace: Option<Secret>,
+    new_password: Option<Secret>,
+}
+
+struct Prompt {
+    available: bool,
+}
+
+impl Prompt {
+    fn terminal() -> Self {
+        Self {
+            available: io::stdin().is_terminal(),
+        }
+    }
+
+    /// Repeats the request with each answer that the daemon needs from the User.
+    fn request(&self, build: impl Fn(&Answers) -> Request) -> Result<Reply> {
+        let mut answers = Answers::default();
+        loop {
+            match client::request(&build(&answers))? {
+                Reply::Need(Need::Unlock) => answers.password = Some(self.unlock()?),
+                Reply::Need(Need::Password) => {
+                    answers.password = Some(self.ask("Master password")?);
+                }
+                Reply::Need(Need::PasswordToReplace) => {
+                    answers.password_to_replace =
+                        Some(self.ask("Master password to replace the stored value")?);
+                }
+                Reply::Need(Need::NewPassword) => answers.new_password = Some(self.ask_new()?),
+                reply => return Ok(reply),
+            }
+        }
+    }
+
+    fn unlock(&self) -> Result<Secret> {
+        if !self.available {
+            return Err(Error::needs_fix(
+                "the vault is locked. Run `envault unlock` in a terminal.",
+            ));
+        }
+        let password = self.ask("Master password")?;
+        client::request(&Request::Unlock {
+            password: Some(password.clone()),
+        })?;
+        Ok(password)
+    }
+
+    fn ask_new(&self) -> Result<Secret> {
+        let password = self.ask("New master password")?;
+        if password.is_empty() {
+            return Err(Error::needs_fix("the master password is empty"));
+        }
+        if password != self.ask("Repeat the new password")? {
+            return Err(Error::needs_fix(
+                "the passwords differ. Nothing was changed.",
+            ));
+        }
+        Ok(password)
+    }
+
+    fn ask(&self, question: &str) -> Result<Secret> {
+        self.check()?;
+        rpassword::prompt_password(format!("{question}: "))
+            .map(Zeroizing::new)
+            .map_err(|error| Error::general(format!("cannot ask in the terminal: {error}")))
+    }
+
+    fn check(&self) -> Result<()> {
+        if self.available {
+            return Ok(());
+        }
+        Err(Error::general(
+            "this command asks for a password. Run it in a terminal.",
+        ))
+    }
+}
+
+fn count(number: usize, noun: &str) -> String {
+    let plural = if number == 1 { "" } else { "s" };
+    format!("{number} {noun}{plural}")
+}
+
+pub fn print(text: &str) -> Result<()> {
+    match io::stdout().write_all(text.as_bytes()) {
+        Err(error) if error.kind() == io::ErrorKind::BrokenPipe => Ok(()),
+        written => Ok(written?),
+    }
+}

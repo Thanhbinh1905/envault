@@ -1,0 +1,113 @@
+/* The window */
+window.ev { background: @ev_bg; color: @ev_ink; font-family: "Adwaita Sans", sans-serif; font-size: 11pt; }
+.ev headerbar { background: @ev_bg; box-shadow: none; min-height: 48px; color: @ev_ink; }
+.dim, .fl, .path, .mode, .n { color: @ev_dim; }
+.mono { font-family: "Ubuntu Sans Mono", monospace; }
+.strong { font-weight: 700; }
+.ttl, .sh, .pfx { font-family: "Gentium", "Gentium Basic", "Gentium Plus", serif; font-weight: 700; }
+.ttl { font-size: 21px; }
+.sh { font-size: 25px; }
+.pfx { font-size: 18px; }
+.fl { font-size: 12px; }
+.n, .path { font-size: 13px; }
+.okw { color: @ev_calm; font-weight: 600; }
+.errt { color: @ev_hot; font-weight: 600; }
+
+.ev button { border-radius: 3px; box-shadow: none; }
+.ev button:focus-visible { outline: 2px solid @ev_calm; outline-offset: 1px; }
+.ev headerbar button.image-button:focus-visible { outline-offset: -2px; }
+.ev button.link { background: none; color: @ev_calm; font-weight: 600; padding: 0 6px; min-height: 26px; text-decoration: underline; }
+.ev button.primary { background: @ev_calmb; color: @ev_calmf; font-weight: 700; min-height: 34px; padding: 0 18px; }
+.ev button.primary:hover { background: mix(@ev_calmb, @ev_ink, 0.16); }
+.ev button.primary:disabled, .ev button.primary:disabled label { background: @ev_line; color: @ev_dim; opacity: 1; filter: none; }
+.ev button.ghost { background: none; border: 1px solid @ev_edge; color: @ev_ink; font-weight: 600; min-height: 32px; padding: 0 16px; }
+.ev button.ghost:hover, .ev button.quiet:hover, .ev headerbar button.image-button:hover { background: alpha(@ev_ink, 0.08); color: @ev_ink; }
+.ev button.del { background: none; color: @ev_hot; font-weight: 600; padding: 0 4px; text-decoration: underline; }
+.ev button.quiet { font-weight: 500; color: @ev_dim; background: none; min-height: 34px; padding: 0 10px; }
+.ev headerbar button.image-button { background: none; color: @ev_ink; }
+.ev windowcontrols button image { background: none; color: @ev_ink; }
+
+.ev entry { background: @ev_inp; color: @ev_ink; border: none; border-bottom: 1px solid @ev_edge; border-radius: 0; min-height: 34px; box-shadow: none; outline: none; padding: 0 8px; }
+.ev entry:focus-within { border-bottom: 2px solid @ev_calm; }
+.ev entry.err { border-color: @ev_hot; }
+.ev entry.search { background: none; border-color: @ev_line; }
+entry selection { background: alpha(@ev_calm, 0.35); color: @ev_ink; }
+.sec entry { min-height: 38px; }
+
+.side { background: @ev_side; border-right: 1px solid @ev_line; }
+.side headerbar { background: @ev_side; }
+.side list { background: none; }
+.side row { min-height: 40px; padding: 0 12px; border-radius: 4px; margin: 1px 10px; color: @ev_ink; background: none; }
+.side row:selected { background: @ev_sel; color: @ev_ink; }
+.side row:selected label { font-weight: 700; }
+.side row:hover:not(:selected) { background: alpha(@ev_ink, 0.06); }
+overlay-split-view > .sidebar-pane { margin: 0; padding: 0; border: none; border-radius: 0; box-shadow: none; background: @ev_side; }
+overlay-split-view > .content-pane { margin: 0; border-radius: 0; box-shadow: none; }
+
+listview.tree { background: none; padding: 0 20px 20px; color: @ev_ink; }
+listview.tree > row { padding: 0 10px; margin: 0; border-radius: 0; background: none; min-height: 29px; border-top: 1px solid @ev_line; color: @ev_ink; }
+listview.tree > row:hover { background: @ev_raise; }
+listview.tree > row:focus-visible { outline: 2px solid @ev_calm; outline-offset: -2px; }
+listview.tree button.flat { min-width: 26px; min-height: 24px; padding: 0; color: @ev_dim; background: none; }
+listview.tree button.flat:hover { color: @ev_ink; }
+listview.tree.flat treeexpander expander { min-width: 0; }
+treeexpander { border-spacing: 4px; }
+treeexpander indent { min-width: 22px; }
+treeexpander expander { min-width: 18px; min-height: 18px; color: @ev_dim; }
+
+.setp { padding: 6px 34px 28px; }
+.set { min-height: 58px; border-top: 1px solid @ev_line; }
+.set.first { border-top: 2px solid @ev_ink; }
+.ev dropdown > button { background: none; border: none; border-bottom: 1px solid @ev_edge; border-radius: 0; color: @ev_ink; min-height: 20px; min-width: 190px; padding: 5px 8px; font-weight: 500; }
+.ev popover contents { background: @ev_dlg; color: @ev_ink; border: 1px solid @ev_edge; border-radius: 5px; }
+.ev popover row { color: @ev_ink; min-height: 32px; background: none; }
+.ev popover row:selected, .ev popover row:hover { background: @ev_sel; }
+
+dialog.sec sheet, dialog.alert sheet { background: @ev_dlg; color: @ev_ink; border-radius: 8px; }
+dialog.sec headerbar { background: none; min-height: 40px; }
+.sec .nm { font-size: 19px; font-weight: 700; }
+.held { border-top: 1px solid @ev_line; border-bottom: 1px solid @ev_line; min-height: 48px; }
+.modes button { background: none; border-radius: 0; min-height: 32px; padding: 0; color: @ev_dim; border-bottom: 1px solid @ev_edge; font-weight: 500; }
+.modes button:checked { color: @ev_ink; font-weight: 700; border-bottom: 3px solid @ev_calm; }
+dialog.alert button { min-height: 36px; background: none; color: @ev_ink; }
+dialog.alert button.destructive-action { background: @ev_hotb; color: #ffffff; font-weight: 700; }
+dialog.alert .heading-bin label { font-family: "Gentium", "Gentium Basic", "Gentium Plus", serif; }
+.ev toast { background: @ev_raise; color: @ev_ink; border: 1px solid @ev_edge; border-radius: 3px; }
+.signin { min-width: 330px; }
+
+/* The approval popup */
+window.pop { background: @ev_pop; color: @ev_ink; border-radius: 12px; font-family: "Adwaita Sans", sans-serif; font-size: 14.5px; }
+window.pop.csd { border-radius: 12px; box-shadow: 0 0 0 1px @ev_pope, 0 14px 40px 4px alpha(#000000, 0.42); margin: 0; border: none; outline: none; }
+.pop label { text-shadow: none; }
+.pop .mono { font-size: 14.5px; }
+.pop .lab { color: @ev_dim; font-size: 12.5px; font-weight: 600; }
+.pop .okw { font-weight: 700; }
+.pop .q { font-size: 19px; font-weight: 700; }
+.pop .cmdt { line-height: 1.35; }
+.pop .head { padding: 22px 26px 14px; }
+.pop .panel { background: @ev_popp; padding: 14px 26px 16px; }
+.pop .gapt { margin-top: 10px; }
+.pop .reach { padding: 16px 26px 0; font-weight: 500; }
+.pop .pwbox { padding: 16px 26px 0; }
+.pop .foot { padding: 18px 26px 24px; }
+.pop button { border-radius: 8px; min-height: 42px; padding: 0 16px; margin: 0; border: none; box-shadow: none; background: none; outline: none; }
+.pop button .bt { font-weight: 700; font-size: 15px; }
+.pop button.yes { background: @ev_calmb; }
+.pop button.yes label { color: @ev_calmf; }
+.pop button.yes:hover { background: mix(@ev_calmb, @ev_ink, 0.16); }
+.pop button.yes:disabled { background: @ev_line; filter: none; opacity: 1; }
+.pop button.yes:disabled label { color: @ev_dim; }
+.pop button.no { box-shadow: inset 0 0 0 1px @ev_edge; }
+.pop button.no label { color: @ev_ink; }
+.pop button.no:hover { background: alpha(@ev_ink, 0.09); }
+.pop button:focus-visible { outline: 2px solid @ev_ink; outline-offset: 2px; }
+.pop .cap { font-size: 12px; font-weight: 600; border: 1px solid currentColor; border-radius: 4px; padding: 0 6px; }
+.pop button.no .cap { color: @ev_dim; }
+.pop entry { background: @ev_inp; color: @ev_ink; border: none; border-radius: 8px; min-height: 40px; padding: 0 12px; outline: none; box-shadow: inset 0 0 0 1px @ev_edge; }
+.pop entry:focus-within { box-shadow: inset 0 0 0 2px @ev_calm; }
+.pop entry.err { box-shadow: inset 0 0 0 2px @ev_hot; }
+.pop entry image { color: @ev_dim; }
+
+/* The accent colour of the desktop must not show here. */
+.ev *:focus-visible, .pop *:focus-visible, dialog *:focus-visible { outline-color: @ev_calm; }
+dialog sheet:focus-visible { outline: none; }

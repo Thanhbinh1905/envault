@@ -1,0 +1,389 @@
+//! The signed-in state of the app: who may use the password, and when it is forgotten.
+
+use std::{
+    cell::{Cell, RefCell},
+    collections::BTreeSet,
+    rc::Rc,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
+};
+
+use adw::prelude::*;
+use envault::{
+    error::{Error, Result},
+    ipc::{Need, Reply, Request, Secret, State},
+    mapping::Mapping,
+    vault::{Mode, now},
+};
+use gtk::{gdk, gio, glib};
+
+use crate::{
+    ID, daemon, kit,
+    secret::{Dialog, Edit},
+    sign_in, tray,
+    window::Main,
+};
+
+const TICK: Duration = Duration::from_secs(2);
+
+pub struct App {
+    pub window: adw::ApplicationWindow,
+    toasts: adw::ToastOverlay,
+    password: RefCell<Option<Secret>>,
+    last_use: Cell<Duration>,
+    main: RefCell<Option<Rc<Main>>>,
+    pub dialog: RefCell<Option<Rc<Dialog>>>,
+    /// The unsaved edit that was open at the sign-out.
+    kept: RefCell<Option<Edit>>,
+    /// Says on the sign-in screen why the User must sign in again.
+    heading: RefCell<Option<gtk::Label>>,
+    /// The prefixes that the User closed in the tree.
+    pub closed: RefCell<BTreeSet<String>>,
+    has_tray: Arc<AtomicBool>,
+}
+
+impl App {
+    pub fn start(application: &adw::Application, background: bool) {
+        gtk::Window::set_default_icon_name(ID);
+        let toasts = adw::ToastOverlay::new();
+        let window = adw::ApplicationWindow::builder()
+            .application(application)
+            .title("envault")
+            .default_width(900)
+            .default_height(740)
+            .width_request(520)
+            .height_request(300)
+            .content(&toasts)
+            .build();
+        let app = Rc::new(Self {
+            window: kit::class(window, "ev"),
+            toasts,
+            password: RefCell::default(),
+            last_use: Cell::new(now()),
+            main: RefCell::default(),
+            dialog: RefCell::default(),
+            kept: RefCell::default(),
+            heading: RefCell::default(),
+            closed: RefCell::default(),
+            has_tray: tray::start(),
+        });
+        app.add_actions(application);
+        app.watch_use();
+        app.watch_screen_lock(application);
+
+        let this = Rc::clone(&app);
+        app.window.connect_close_request(move |window| {
+            if this.has_tray.load(Ordering::Relaxed) {
+                window.set_visible(false);
+            } else {
+                this.quit();
+            }
+            glib::Propagation::Stop
+        });
+        let this = Rc::clone(&app);
+        // Something else may have changed the vault while another window was in front.
+        app.window.connect_is_active_notify(move |window| {
+            if window.is_active() {
+                this.reload();
+            }
+        });
+        let this = Rc::clone(&app);
+        glib::timeout_add_local(TICK, move || {
+            let this = Rc::clone(&this);
+            glib::spawn_future_local(async move { this.check().await });
+            glib::ControlFlow::Continue
+        });
+        let is_quiet = Cell::new(background);
+        application.connect_activate(move |_| {
+            if !is_quiet.replace(false) {
+                app.open();
+            }
+        });
+    }
+
+    fn add_actions(self: &Rc<Self>, application: &adw::Application) {
+        let add = |name: &str, act: fn(&Rc<Self>)| {
+            let action = gio::SimpleAction::new(name, None);
+            let this = Rc::clone(self);
+            action.connect_activate(move |_, _| act(&this));
+            application.add_action(&action);
+        };
+        add("open", Self::open);
+        add("lock", |app| {
+            let app = Rc::clone(app);
+            glib::spawn_future_local(async move { app.lock().await });
+        });
+        add("quit", Self::quit);
+    }
+
+    /// An edit can be open or kept, and the window can be hidden.
+    fn quit(self: &Rc<Self>) {
+        let Some(application) = self.window.application() else {
+            return;
+        };
+        let open = self
+            .dialog
+            .borrow()
+            .as_ref()
+            .and_then(|dialog| dialog.edit());
+        let kept = self.kept.borrow();
+        let Some(edit) = open.as_ref().or(kept.as_ref()) else {
+            return application.quit();
+        };
+        let body = format!("Your edit to {} is not saved.", edit.title());
+        let alert = kit::alert("Quit and discard the edit?", &body, "Quit");
+        alert.set_response_label("cancel", "Keep editing");
+        alert.set_response_appearance("ok", adw::ResponseAppearance::Destructive);
+        alert.connect_response(Some("ok"), move |_, _| application.quit());
+        self.open();
+        alert.present(Some(&self.window));
+    }
+
+    fn watch_use(self: &Rc<Self>) {
+        let events = gtk::EventControllerLegacy::new();
+        events.set_propagation_phase(gtk::PropagationPhase::Capture);
+        let this = Rc::clone(self);
+        events.connect_event(move |_, event| {
+            use gdk::EventType::{ButtonPress, KeyPress, MotionNotify, Scroll, TouchBegin};
+            let is_use = matches!(
+                event.event_type(),
+                ButtonPress | KeyPress | MotionNotify | Scroll | TouchBegin
+            );
+            if is_use {
+                this.last_use.set(now());
+            }
+            glib::Propagation::Proceed
+        });
+        self.window.add_controller(events);
+    }
+
+    fn watch_screen_lock(self: &Rc<Self>, application: &adw::Application) {
+        let Some(bus) = application.dbus_connection() else {
+            return;
+        };
+        for interface in ["org.gnome.ScreenSaver", "org.freedesktop.ScreenSaver"] {
+            let this = Rc::clone(self);
+            let flags = gio::DBusSignalFlags::NONE;
+            let changed = Some("ActiveChanged");
+            // The subscription ends with the process.
+            #[allow(deprecated)]
+            bus.signal_subscribe(
+                None,
+                Some(interface),
+                changed,
+                None,
+                None,
+                flags,
+                move |_, _, _, _, _, active| {
+                    if active.child_value(0).get::<bool>() == Some(true) {
+                        this.sign_out();
+                    }
+                },
+            );
+        }
+    }
+
+    pub fn open(self: &Rc<Self>) {
+        self.last_use.set(now());
+        if self.password.borrow().is_none() && !self.window.is_visible() {
+            self.show_start(false);
+        }
+        self.window.present();
+    }
+
+    pub fn show_start(self: &Rc<Self>, was_signed_in: bool) {
+        let this = Rc::clone(self);
+        glib::spawn_future_local(async move {
+            let state = daemon::status().await;
+            if this.password.borrow().is_some() {
+                return;
+            }
+            let screen = match state {
+                Ok(State::None) => sign_in::no_vault(&this),
+                Ok(state) => {
+                    let heading = was_signed_in.then(|| sign_in::heading(""));
+                    this.heading.replace(heading.clone());
+                    this.show_state(state);
+                    sign_in::password(&this, heading.as_ref(), this.kept.borrow().as_ref())
+                }
+                Err(error) => match daemon::is_installed().await {
+                    Ok(false) => sign_in::not_installed(&this),
+                    _ => sign_in::unreachable(&this, &error.message),
+                },
+            };
+            this.toasts.set_child(Some(&screen));
+        });
+    }
+
+    /// The popup can unlock the vault while this window is signed out.
+    fn show_state(&self, state: State) {
+        if let Some(heading) = &*self.heading.borrow() {
+            heading.set_label(match state {
+                State::Locked => "The vault locked",
+                _ => "Signed out",
+            });
+        }
+    }
+
+    pub fn discard_kept(self: &Rc<Self>) {
+        self.kept.take();
+        self.show_start(false);
+    }
+
+    /// Checks the password with the daemon, on an open vault too.
+    pub async fn sign_in(self: &Rc<Self>, password: Secret) -> Result<()> {
+        let request = Request::Unlock {
+            password: Some(password.clone()),
+        };
+        match daemon::send(request).await? {
+            Reply::Done | Reply::Unchanged => self.signed_in(password).await,
+            _ => Err(Error::version_mismatch()),
+        }
+    }
+
+    async fn signed_in(self: &Rc<Self>, password: Secret) -> Result<()> {
+        self.password.replace(Some(password));
+        self.last_use.set(now());
+        let main = Main::new(self);
+        if let Err(error) = main.load().await {
+            self.password.take();
+            return Err(error);
+        }
+        self.toasts.set_child(Some(main.widget()));
+        self.main.replace(Some(main));
+        self.focus();
+        if let Some(edit) = self.kept.take() {
+            Dialog::resume(self, edit);
+        }
+        Ok(())
+    }
+
+    /// A new screen would otherwise focus its first button and frame it.
+    pub fn focus(&self) {
+        if let Some(main) = &*self.main.borrow() {
+            main.focus();
+        }
+    }
+
+    /// Takes the current password from the User, not from the sign-in. A wrong one keeps the
+    /// User signed in.
+    pub async fn change_password(self: &Rc<Self>, current: Secret, new: Secret) -> Result<()> {
+        let request = Request::Password {
+            password: Some(current),
+            new_password: Some(new.clone()),
+        };
+        match daemon::send(request).await? {
+            Reply::Done => {
+                self.password.replace(Some(new));
+                Ok(())
+            }
+            Reply::Need(Need::Unlock) => {
+                self.sign_out();
+                Err(Error::needs_fix("the vault is locked"))
+            }
+            _ => Err(Error::version_mismatch()),
+        }
+    }
+
+    pub fn sign_out(self: &Rc<Self>) {
+        if self.password.take().is_none() {
+            return;
+        }
+        self.main.take();
+        if let Some(dialog) = self.dialog.take() {
+            self.kept.replace(dialog.edit());
+        }
+        // Alerts and the password dialog hold nothing to keep.
+        while let Some(dialog) = self.window.visible_dialog() {
+            dialog.force_close();
+        }
+        self.show_start(true);
+    }
+
+    /// Asks only for the state, because every other request restarts the auto-lock time.
+    async fn check(self: &Rc<Self>) {
+        let is_signed_in = self.password.borrow().is_some();
+        if !is_signed_in && !self.window.is_visible() {
+            return;
+        }
+        let state = daemon::status().await;
+        if !is_signed_in {
+            if let Ok(state) = state {
+                self.show_state(state);
+            }
+            return;
+        }
+        let Ok(State::Unlocked {
+            gui_sign_out_minutes: limit,
+        }) = state
+        else {
+            return self.sign_out();
+        };
+        let limit = limit.map(|minutes| Duration::from_secs(60 * u64::from(minutes)));
+        if limit.is_some_and(|limit| now().saturating_sub(self.last_use.get()) >= limit) {
+            self.sign_out();
+        }
+    }
+
+    pub async fn lock(self: &Rc<Self>) {
+        match daemon::send(Request::Lock).await {
+            Ok(_) => self.sign_out(),
+            Err(error) => self.toast(&kit::sentence(&error.message)),
+        }
+    }
+
+    /// Sends a request that may need the password. The answer can sign the User out.
+    pub async fn send(
+        self: &Rc<Self>,
+        build: impl FnOnce(Option<Secret>) -> Request,
+    ) -> Result<Reply> {
+        let password = self.password.borrow().clone();
+        match daemon::send(build(password)).await {
+            Ok(Reply::Need(Need::Unlock)) => {
+                self.sign_out();
+                Err(Error::needs_fix("the vault is locked"))
+            }
+            // Someone changed the master password elsewhere.
+            Err(error) if error.code == kit::REFUSED => {
+                self.sign_out();
+                Err(error)
+            }
+            answer => answer,
+        }
+    }
+
+    pub fn reload(self: &Rc<Self>) {
+        let main = self.main.borrow().clone();
+        let this = Rc::clone(self);
+        glib::spawn_future_local(async move {
+            if let Some(main) = main
+                && let Err(error) = main.load().await
+            {
+                this.toast(&kit::sentence(&error.message));
+            }
+        });
+    }
+
+    /// The ask mode and the approvals of a secret, as the list shows them.
+    pub fn stored(&self, name: &str) -> (Mode, Vec<Mapping>) {
+        let main = self.main.borrow();
+        main.as_ref().map_or((Mode::Always, Vec::new()), |main| {
+            (main.mode(name), main.held(name))
+        })
+    }
+
+    pub fn toast(&self, text: &str) {
+        let toast = adw::Toast::builder().title(text).use_markup(false);
+        // The news of the last action does not wait for the one before it.
+        let toast = toast.priority(adw::ToastPriority::High);
+        self.toasts.add_toast(toast.timeout(3).build());
+    }
+
+    pub fn copy(&self, value: &Secret, name: &str) {
+        self.window.clipboard().set_text(value);
+        self.toast(&format!("Copied {name}"));
+    }
+}

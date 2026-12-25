@@ -1,0 +1,16 @@
+[package]
+name = "envault"
+version.workspace = true
+edition = "2024"
+description = "A local encrypted secret store for one Linux user"
+license = "MIT"
+
+[dependencies]
+age = { version = "0.13", default-features = false }
+clap = { version = "4", features = ["derive"] }
+nix = { version = "0.32", features = ["fs", "process", "resource", "signal", "socket", "time", "uio", "user"] }
+rpassword = "7"
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+toml_edit = "0.25.22"
+zeroize = { version = "1", features = ["serde"] }

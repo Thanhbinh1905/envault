@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=envault
+Comment=Manage the API keys that your commands use
+Exec=envault-gui
+Icon=io.github.thanhbinh1905.envault
+Categories=System;Security;
+Keywords=secret;password;key;vault;
+StartupNotify=true
