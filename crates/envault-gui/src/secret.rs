@@ -158,6 +158,10 @@ impl Dialog {
                 let (prefix, name) = vault::split_name(path);
                 let prefix = kit::wrapped(&format!("{prefix}/"), "path mono");
                 let name = kit::wrapped(name, "nm mono");
+                let named = kit::icon_button("edit-copy", "Copy the name");
+                let (app, full) = (Rc::clone(&self.app), path.clone());
+                named.connect_clicked(move |_| app.copy_name(&full));
+                let name = kit::row(8, &[name.upcast_ref(), named.upcast_ref()]);
                 body.append(&kit::column(1, &[prefix.upcast_ref(), name.upcast_ref()]));
                 body.append(&kit::field(&self.value_label, &self.value));
                 let copy = kit::icon_button("edit-copy", "Copy the value");

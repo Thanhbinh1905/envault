@@ -384,6 +384,11 @@ impl App {
 
     pub fn copy(&self, value: &Secret, name: &str) {
         self.window.clipboard().set_text(value);
-        self.toast(&format!("Copied {name}"));
+        self.toast(&format!("Copied the value of {name}"));
+    }
+
+    pub fn copy_name(&self, name: &str) {
+        self.window.clipboard().set_text(name);
+        self.toast(&format!("Copied the name {name}"));
     }
 }

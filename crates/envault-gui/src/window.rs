@@ -135,6 +135,20 @@ impl Main {
                 );
             }
         });
+        let app = Rc::clone(&self.app);
+        let action = gtk::CallbackAction::new(move |list, _| {
+            let row = list.focus_child().and_then(|row| row.first_child());
+            let row = row.and_downcast::<gtk::TreeExpander>();
+            match row.and_then(|row| node(&row.list_row()?)) {
+                Some(node) if matches!(node.kind, Kind::Secret(_)) => app.copy_name(&node.path),
+                _ => return glib::Propagation::Proceed,
+            }
+            glib::Propagation::Stop
+        });
+        let trigger = gtk::ShortcutTrigger::parse_string("<Control>c");
+        let keys = gtk::ShortcutController::new();
+        keys.add_shortcut(gtk::Shortcut::new(trigger, Some(action)));
+        self.list.add_controller(keys);
         let main = Rc::downgrade(self);
         self.search.connect_changed(move |_| {
             if let Some(main) = main.upgrade() {
@@ -465,17 +479,20 @@ impl Main {
                 } else {
                     kit::label("Allowed until lock", "okw")
                 };
-                let copy = kit::icon_button("edit-copy", &format!("Copy {}", node.path));
+                let named = kit::button("Copy name", "quiet peek");
+                named.set_tooltip_text(Some("Ctrl+C"));
+                let (app, path) = (Rc::clone(&self.app), node.path.clone());
+                named.connect_clicked(move |_| app.copy_name(&path));
+                let label = format!("Copy the value of {}", node.path);
+                let copy = kit::icon_button("edit-copy", &label);
                 let (main, path) = (Rc::downgrade(self), node.path.clone());
                 copy.connect_clicked(move |_| {
                     if let Some(main) = main.upgrade() {
                         main.copy(path.clone());
                     }
                 });
-                kit::row(
-                    10,
-                    &[name.upcast_ref(), state.upcast_ref(), copy.upcast_ref()],
-                )
+                let (name, named) = (name.upcast_ref(), named.upcast_ref());
+                kit::row(10, &[name, named, state.upcast_ref(), copy.upcast_ref()])
             }
         };
         line.set_hexpand(true);
