@@ -1,5 +1,7 @@
 //! Small widgets with the look of envault.
 
+use std::cell::RefCell;
+
 use adw::prelude::*;
 use envault::{error, error::Error, files, ipc::Secret, vault::Mode};
 use gtk::{gdk, glib, pango};
@@ -38,18 +40,17 @@ pub fn appearance() -> usize {
     APPEARANCES.iter().position(is_stored).unwrap_or(0)
 }
 
-fn show_appearance(at: usize) {
+pub fn show_appearance(at: usize) {
     use adw::ColorScheme::{Default, ForceDark, ForceLight};
     adw::StyleManager::default().set_color_scheme([Default, ForceLight, ForceDark][at]);
 }
 
-pub fn set_appearance(at: usize) -> error::Result<()> {
+pub fn save_appearance(at: usize) -> error::Result<()> {
     if at != appearance() {
         let path = appearance_path()?;
         let stored = files::replace(&path, APPEARANCES[at].as_bytes());
         stored.map_err(|error| Error::file("write", &path, error))?;
     }
-    show_appearance(at);
     Ok(())
 }
 
@@ -115,6 +116,58 @@ fn line(orientation: gtk::Orientation, gap: i32, children: &[&gtk::Widget]) -> g
         line.append(*child);
     }
     line
+}
+
+#[derive(Clone)]
+pub struct Busy {
+    pub widget: gtk::Box,
+    spinner: gtk::Spinner,
+    label: gtk::Label,
+    idle: &'static str,
+    controls: RefCell<Option<gtk::Widget>>,
+}
+
+impl Busy {
+    pub fn new(idle: &'static str) -> Self {
+        let spinner = gtk::Spinner::new();
+        let label = label(idle, "");
+        let widget = row(6, &[spinner.upcast_ref(), label.upcast_ref()]);
+        spinner.set_visible(false);
+        label.set_visible(!idle.is_empty());
+        Self {
+            widget,
+            spinner,
+            label,
+            idle,
+            controls: RefCell::default(),
+        }
+    }
+
+    pub fn controls(&self, widget: &impl IsA<gtk::Widget>) {
+        self.controls
+            .replace(Some(widget.as_ref().clone().upcast()));
+    }
+
+    pub async fn run<T>(&self, text: &str, task: impl std::future::Future<Output = T>) -> T {
+        self.set(true, text);
+        let result = task.await;
+        self.set(false, "");
+        result
+    }
+
+    pub fn set(&self, active: bool, text: &str) {
+        if let Some(controls) = &*self.controls.borrow() {
+            controls.set_sensitive(!active);
+        }
+        self.spinner.set_visible(active);
+        if active {
+            self.spinner.start();
+        } else {
+            self.spinner.stop();
+        }
+        self.label.set_label(if active { text } else { self.idle });
+        self.label.set_visible(active || !self.idle.is_empty());
+    }
 }
 
 pub fn spacer() -> gtk::Box {
