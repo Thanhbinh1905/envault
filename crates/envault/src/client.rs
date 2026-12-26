@@ -6,7 +6,7 @@ use crate::{
     ipc::{self, Reply, Request, Secret},
 };
 
-/// An answer to `run` or `approve` takes up to 100 seconds, and opening a vault about one.
+/// An answer to `run` or `approve` takes up to 100 seconds, and opening a vault usually less than one.
 const REPLY_TIMEOUT: Duration = Duration::from_secs(120);
 
 pub fn request(request: &Request) -> Result<Reply> {

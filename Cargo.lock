@@ -666,7 +666,7 @@ dependencies = [
 
 [[package]]
 name = "envault"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "age",
  "clap",
@@ -680,7 +680,7 @@ dependencies = [
 
 [[package]]
 name = "envault-gui"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "envault",
  "gtk4",
