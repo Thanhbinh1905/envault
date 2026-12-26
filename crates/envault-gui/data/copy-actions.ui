@@ -1,0 +1,53 @@
+<interface>
+  <object class="GtkBox" id="actions">
+    <property name="spacing">2</property>
+    <child>
+      <object class="GtkButton" id="value">
+        <property name="valign">center</property>
+        <property name="focus-on-click">false</property>
+        <property name="icon-name">edit-copy-symbolic</property>
+        <style><class name="flat"/></style>
+      </object>
+    </child>
+    <child>
+      <object class="GtkButton" id="name">
+        <property name="valign">center</property>
+        <property name="focus-on-click">false</property>
+        <property name="icon-name">format-text-plaintext-symbolic</property>
+        <property name="tooltip-text">Copy name (Ctrl+C)</property>
+        <accessibility><property name="label">Copy name (Ctrl+C)</property></accessibility>
+        <style><class name="flat"/><class name="peek"/></style>
+      </object>
+    </child>
+    <child>
+      <object class="GtkPopover">
+        <property name="autohide">false</property>
+        <property name="has-arrow">false</property>
+        <property name="can-focus">false</property>
+        <property name="can-target">false</property>
+        <property name="position">top</property>
+        <property name="halign">end</property>
+        <style><class name="copy-hint"/></style>
+        <property name="visible" bind-source="value" bind-property="has-focus" bind-flags="sync-create"/>
+        <property name="child">
+          <object class="GtkLabel"><property name="label">Copy value</property></object>
+        </property>
+      </object>
+    </child>
+    <child>
+      <object class="GtkPopover">
+        <property name="autohide">false</property>
+        <property name="has-arrow">false</property>
+        <property name="can-focus">false</property>
+        <property name="can-target">false</property>
+        <property name="position">top</property>
+        <property name="halign">end</property>
+        <style><class name="copy-hint"/></style>
+        <property name="visible" bind-source="name" bind-property="has-focus" bind-flags="sync-create"/>
+        <property name="child">
+          <object class="GtkLabel"><property name="label">Copy name</property></object>
+        </property>
+      </object>
+    </child>
+  </object>
+</interface>
