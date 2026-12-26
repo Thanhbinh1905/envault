@@ -70,6 +70,8 @@ place() {
 
 install_gui() {
   data=$HOME/.local/share
+  restart_gui=
+  if [ -n "$had_gui" ] && ! cmp -s "$temp/envault-gui" "$gui"; then restart_gui=yes; fi
   place "$temp/envault-gui" "$gui"
   place "$temp/$id.png" "$data/icons/hicolor/256x256/apps/$id.png"
   # A running desktop reads new icons only when the theme folder itself changes.
@@ -82,6 +84,9 @@ install_gui() {
     place "$temp/start" "$HOME/.config/autostart/$id.desktop"
   fi
   echo "Installed the app as $gui"
+  if [ -n "$restart_gui" ]; then
+    echo 'If the app is running, choose Quit from the envault tray menu, then reopen envault to finish the update.'
+  fi
 }
 
 install_skill() {

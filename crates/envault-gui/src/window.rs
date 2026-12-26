@@ -137,8 +137,10 @@ impl Main {
         });
         let app = Rc::clone(&self.app);
         let action = gtk::CallbackAction::new(move |list, _| {
-            let row = list.focus_child().and_then(|row| row.first_child());
-            let row = row.and_downcast::<gtk::TreeExpander>();
+            let line = list.focus_child().and_then(|row| row.first_child());
+            let row = line
+                .and_then(|line| line.first_child())
+                .and_downcast::<gtk::TreeExpander>();
             match row.and_then(|row| node(&row.list_row()?)) {
                 Some(node) if matches!(node.kind, Kind::Secret(_)) => app.copy_name(&node.path),
                 _ => return glib::Propagation::Proceed,
@@ -415,21 +417,17 @@ impl Main {
 
     fn factory(self: &Rc<Self>) -> gtk::SignalListItemFactory {
         let factory = gtk::SignalListItemFactory::new();
-        factory.connect_setup(|_, item| {
-            if let Some(item) = item.downcast_ref::<gtk::ListItem>() {
-                item.set_child(Some(&gtk::TreeExpander::new()));
-            }
-        });
         let watched = Rc::new(RefCell::new(std::collections::HashMap::new()));
         let (main, handlers) = (Rc::downgrade(self), Rc::clone(&watched));
         factory.connect_bind(move |_, item| {
             let Some(main) = main.upgrade() else { return };
-            let Some((item, expander, row)) = parts(item) else {
+            let Some((item, row)) = parts(item) else {
                 return;
             };
             let Some(node) = node(&row) else { return };
+            let expander = gtk::TreeExpander::new();
             expander.set_list_row(Some(&row));
-            expander.set_child(Some(&main.line(&node)));
+            item.set_child(Some(&main.line(&node, &expander)));
             if row.is_expandable() {
                 let main = Rc::downgrade(&main);
                 let handler = row.connect_expanded_notify(move |row| {
@@ -441,28 +439,31 @@ impl Main {
             }
         });
         factory.connect_unbind(move |_, item| {
-            let Some((item, expander, _)) = parts(item) else {
+            let Some(item) = item.downcast_ref::<gtk::ListItem>() else {
                 return;
             };
-            if let Some((row, handler)) = watched.borrow_mut().remove(&item) {
+            if let Some((row, handler)) = watched.borrow_mut().remove(item) {
                 row.disconnect(handler);
             }
-            expander.set_child(None::<&gtk::Widget>);
-            expander.set_list_row(None);
+            item.set_child(None::<&gtk::Widget>);
         });
         factory
     }
 
-    fn line(self: &Rc<Self>, node: &Rc<Node>) -> gtk::Box {
-        let line = match &node.kind {
-            Kind::Prefix { count, .. } => kit::row(
+    fn line(self: &Rc<Self>, node: &Rc<Node>, expander: &gtk::TreeExpander) -> gtk::Box {
+        // GTK's TreeExpander passes Tab to its child only when focus enters.
+        let line = kit::row(6, &[expander.upcast_ref()]);
+        match &node.kind {
+            Kind::Prefix { count, .. } => expander.set_child(Some(&kit::row(
                 9,
                 &[
                     kit::label(&node.name, "pfx").upcast_ref(),
                     kit::label(&count.to_string(), "n").upcast_ref(),
                 ],
-            ),
+            ))),
             Kind::Secret(mode) => {
+                expander.set_hexpand(true);
+                expander.set_focusable(false);
                 let name = kit::label(&node.name, "mono strong");
                 if !self.search.text().trim().is_empty() {
                     let prefix = node.path.strip_suffix(&node.name).unwrap_or_default();
@@ -479,8 +480,8 @@ impl Main {
                 } else {
                     kit::label("Allowed until lock", "okw")
                 };
-                let named = kit::button("Copy name", "quiet peek");
-                named.set_tooltip_text(Some("Ctrl+C"));
+                let named = kit::icon_button("format-text-plaintext", "Copy name (Ctrl+C)");
+                named.add_css_class("peek");
                 let (app, path) = (Rc::clone(&self.app), node.path.clone());
                 named.connect_clicked(move |_| app.copy_name(&path));
                 let label = format!("Copy the value of {}", node.path);
@@ -491,11 +492,11 @@ impl Main {
                         main.copy(path.clone());
                     }
                 });
-                let (name, named) = (name.upcast_ref(), named.upcast_ref());
-                kit::row(10, &[name, named, state.upcast_ref(), copy.upcast_ref()])
+                expander.set_child(Some(&name));
+                line.append(&state);
+                line.append(&kit::row(2, &[copy.upcast_ref(), named.upcast_ref()]));
             }
-        };
-        line.set_hexpand(true);
+        }
         line.set_tooltip_text(Some(&node.path));
         line
     }
@@ -522,10 +523,9 @@ pub async fn value(app: &Rc<App>, path: &str) -> Result<Secret> {
     }
 }
 
-fn parts(item: &glib::Object) -> Option<(gtk::ListItem, gtk::TreeExpander, gtk::TreeListRow)> {
+fn parts(item: &glib::Object) -> Option<(gtk::ListItem, gtk::TreeListRow)> {
     let item = item.downcast_ref::<gtk::ListItem>()?;
-    let expander = item.child()?.downcast().ok()?;
-    Some((item.clone(), expander, item.item()?.downcast().ok()?))
+    Some((item.clone(), item.item()?.downcast().ok()?))
 }
 
 fn store(nodes: &[Rc<Node>]) -> gio::ListStore {

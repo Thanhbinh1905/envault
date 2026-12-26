@@ -44,13 +44,14 @@ entry selection { background: alpha(@ev_calm, 0.35); color: @ev_ink; }
 overlay-split-view > .sidebar-pane { margin: 0; padding: 0; border: none; border-radius: 0; box-shadow: none; background: @ev_side; }
 overlay-split-view > .content-pane { margin: 0; border-radius: 0; box-shadow: none; }
 
-listview.tree { background: none; padding: 0 20px 20px; color: @ev_ink; }
-listview.tree > row { padding: 0 10px; margin: 0; border-radius: 0; background: none; min-height: 29px; border-top: 1px solid @ev_line; color: @ev_ink; }
+listview.tree { background: none; padding: 0 8px 20px 20px; color: @ev_ink; }
+listview.tree > row { padding: 0 2px 0 10px; margin: 0; border-radius: 0; background: none; min-height: 29px; border-top: 1px solid @ev_line; color: @ev_ink; }
 listview.tree > row:hover { background: @ev_raise; }
 listview.tree > row:focus-visible { outline: 2px solid @ev_calm; outline-offset: -2px; }
 listview.tree button.flat { min-width: 26px; min-height: 24px; padding: 0; color: @ev_dim; background: none; }
 listview.tree button.flat:hover { color: @ev_ink; }
-listview.tree button.peek { min-height: 24px; padding: 0 8px; opacity: 0; }
+listview.tree button.flat:focus-visible { outline-offset: -1px; }
+listview.tree button.peek { opacity: 0; }
 listview.tree > row:hover button.peek, listview.tree > row:focus-within button.peek { opacity: 1; }
 listview.tree.flat treeexpander expander { min-width: 0; }
 treeexpander { border-spacing: 4px; }
