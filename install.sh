@@ -72,6 +72,8 @@ install_gui() {
   data=$HOME/.local/share
   place "$temp/envault-gui" "$gui"
   place "$temp/$id.png" "$data/icons/hicolor/256x256/apps/$id.png"
+  # A running desktop reads new icons only when the theme folder itself changes.
+  touch "$data/icons/hicolor"
   sed "s|^Exec=envault-gui|Exec=\"$gui\"|" "$temp/$id.desktop" >"$temp/open"
   place "$temp/open" "$data/applications/$id.desktop"
   # An update does not bring back an autostart entry that the User removed.
