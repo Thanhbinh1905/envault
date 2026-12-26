@@ -9,11 +9,17 @@ use crate::{
     ipc::Secret,
 };
 
+/// The scrypt cost of each write, as a power of two: 256 MiB of memory.
+/// Without it, age picks a cost by its own timing.
+const WORK_FACTOR: u8 = 18;
 /// The highest scrypt cost accepted: about 4 GiB of memory.
 const MAX_WORK_FACTOR: u8 = 22;
 
 pub fn seal(plain: &[u8], password: &Secret) -> Result<Vec<u8>> {
-    let encryptor = Encryptor::with_user_passphrase(passphrase(password));
+    let mut recipient = scrypt::Recipient::new(passphrase(password));
+    recipient.set_work_factor(WORK_FACTOR);
+    let encryptor = Encryptor::with_recipients(std::iter::once(&recipient as &dyn age::Recipient))
+        .expect("one passphrase is a valid recipient set");
     let mut sealed = Vec::new();
     let mut writer = encryptor.wrap_output(&mut sealed)?;
     writer.write_all(plain)?;
