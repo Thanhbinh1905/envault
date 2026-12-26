@@ -53,6 +53,7 @@ listview.tree button.flat:hover { color: @ev_ink; }
 listview.tree button.flat:focus-visible { outline-offset: -1px; }
 listview.tree button.peek { opacity: 0; }
 listview.tree > row:hover button.peek, listview.tree > row:focus-within button.peek { opacity: 1; }
+.ev popover.copy-hint > contents { padding: 4px 8px; }
 listview.tree.flat treeexpander expander { min-width: 0; }
 treeexpander { border-spacing: 4px; }
 treeexpander indent { min-width: 22px; }

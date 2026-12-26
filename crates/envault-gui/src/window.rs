@@ -480,12 +480,12 @@ impl Main {
                 } else {
                     kit::label("Allowed until lock", "okw")
                 };
-                let named = kit::icon_button("format-text-plaintext", "Copy name (Ctrl+C)");
-                named.add_css_class("peek");
+                let ui = gtk::Builder::from_string(include_str!("../data/copy-actions.ui"));
+                let named = ui.object::<gtk::Button>("name").expect("name button");
                 let (app, path) = (Rc::clone(&self.app), node.path.clone());
                 named.connect_clicked(move |_| app.copy_name(&path));
-                let label = format!("Copy the value of {}", node.path);
-                let copy = kit::icon_button("edit-copy", &label);
+                let copy = ui.object::<gtk::Button>("value").expect("value button");
+                kit::set_name(&copy, &format!("Copy the value of {}", node.path));
                 let (main, path) = (Rc::downgrade(self), node.path.clone());
                 copy.connect_clicked(move |_| {
                     if let Some(main) = main.upgrade() {
@@ -494,7 +494,7 @@ impl Main {
                 });
                 expander.set_child(Some(&name));
                 line.append(&state);
-                line.append(&kit::row(2, &[copy.upcast_ref(), named.upcast_ref()]));
+                line.append(&ui.object::<gtk::Box>("actions").expect("copy actions"));
             }
         }
         line.set_tooltip_text(Some(&node.path));
