@@ -128,7 +128,7 @@ impl Dialog {
             problem: kit::problem(),
             close: kit::button(if is_new { "Cancel" } else { "Close" }, "ghost"),
             save: kit::button(if is_new { "Add secret" } else { "Save" }, "primary"),
-            busy: kit::Busy::new(""),
+            busy: kit::Busy::new(),
             is_busy: Cell::new(false),
         });
 

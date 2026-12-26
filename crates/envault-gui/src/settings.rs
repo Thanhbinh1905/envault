@@ -20,7 +20,7 @@ use crate::{app::App, kit};
 pub struct Page {
     app: Rc<App>,
     page: gtk::ScrolledWindow,
-    controls: gtk::Box,
+    pub controls: gtk::Box,
     busy: kit::Busy,
     popup: Choice<Popup>,
     approval: Choice<Approval>,
@@ -115,8 +115,8 @@ impl Page {
             page: gtk::ScrolledWindow::builder()
                 .hscrollbar_policy(gtk::PolicyType::Never)
                 .build(),
-            controls: kit::column(0, &[]),
-            busy: kit::Busy::new(""),
+            controls: kit::class(kit::column(0, &[]), "setp"),
+            busy: kit::Busy::new(),
             popup: Choice::new(labelled(&[Popup::System, Popup::App], popup_text)),
             approval: Choice::new(labelled(
                 &[Approval::Button, Approval::Password],
@@ -152,11 +152,11 @@ impl Page {
                     Ok(Err(error)) => Some(kit::sentence(&error.message)),
                     Err(_) => Some("The request failed".to_owned()),
                 };
-                if let Some(problem) = problem {
+                if let Some(problem) = &problem {
                     list.set_selected(kit::appearance() as u32);
-                    page.app.toast(&problem);
+                    page.app.toast(problem);
                 }
-                page.busy.set(false, "");
+                page.finish(problem.is_none());
             });
         });
         let rows = [
@@ -170,16 +170,15 @@ impl Page {
             ("Lock the vault after", page.auto_lock.list.upcast_ref()),
             ("Master password", password.upcast_ref::<gtk::Widget>()),
         ];
-        let column = kit::class(kit::column(0, &[]), "setp");
         for (at, (name, control)) in rows.into_iter().enumerate() {
             let label = kit::label(name, "");
             label.set_hexpand(true);
             control
                 .update_relation(&[gtk::accessible::Relation::LabelledBy(&[label.upcast_ref()])]);
             let row = kit::row(12, &[label.upcast_ref(), control]);
-            column.append(&kit::class(row, if at == 0 { "set first" } else { "set" }));
+            page.controls
+                .append(&kit::class(row, if at == 0 { "set first" } else { "set" }));
         }
-        page.controls.append(&column);
         page.busy.controls(&page.controls);
         let content = kit::column(
             0,
@@ -213,8 +212,8 @@ impl Page {
             }
             page.busy.set(true, "Saving…");
             glib::spawn_future_local(async move {
-                page.change(setting(value)).await;
-                page.busy.set(false, "");
+                let saved = page.change(setting(value)).await;
+                page.finish(saved);
             });
         });
     }
@@ -223,12 +222,17 @@ impl Page {
         self.request(None).await
     }
 
-    async fn change(&self, setting: Setting) {
+    fn finish(&self, saved: bool) {
+        self.busy.set(false, "");
+        self.app.settings_finished(saved);
+    }
+
+    async fn change(&self, setting: Setting) -> bool {
         if let Err(error) = self.request(Some(setting)).await {
             self.app.toast(&kit::sentence(&error.message));
             // Show the value that is still in force.
             let _ = self.load().await;
-            return;
+            return false;
         }
         if let Setting::Approval(Approval::Password) = setting {
             match polkit::install_hint() {
@@ -237,6 +241,7 @@ impl Page {
                 Err(error) => self.app.toast(&kit::sentence(&error.message)),
             }
         }
+        true
     }
 
     async fn request(&self, change: Option<Setting>) -> Result<()> {
@@ -295,7 +300,7 @@ fn change_password(app: &Rc<App>) {
         .build();
     let cancel = kit::button("Cancel", "ghost");
     let save = kit::button("Change password", "primary");
-    let busy = kit::Busy::new("");
+    let busy = kit::Busy::new();
     let actions = kit::row(
         8,
         &[

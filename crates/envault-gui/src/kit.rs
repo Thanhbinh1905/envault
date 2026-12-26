@@ -123,22 +123,20 @@ pub struct Busy {
     pub widget: gtk::Box,
     spinner: gtk::Spinner,
     label: gtk::Label,
-    idle: &'static str,
     controls: RefCell<Option<gtk::Widget>>,
 }
 
 impl Busy {
-    pub fn new(idle: &'static str) -> Self {
+    pub fn new() -> Self {
         let spinner = gtk::Spinner::new();
-        let label = label(idle, "");
+        let label = label("", "");
         let widget = row(6, &[spinner.upcast_ref(), label.upcast_ref()]);
         spinner.set_visible(false);
-        label.set_visible(!idle.is_empty());
+        label.set_visible(false);
         Self {
             widget,
             spinner,
             label,
-            idle,
             controls: RefCell::default(),
         }
     }
@@ -160,13 +158,9 @@ impl Busy {
             controls.set_sensitive(!active);
         }
         self.spinner.set_visible(active);
-        if active {
-            self.spinner.start();
-        } else {
-            self.spinner.stop();
-        }
-        self.label.set_label(if active { text } else { self.idle });
-        self.label.set_visible(active || !self.idle.is_empty());
+        self.spinner.set_spinning(active);
+        self.label.set_label(text);
+        self.label.set_visible(active);
     }
 }
 
