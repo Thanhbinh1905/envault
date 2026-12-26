@@ -204,7 +204,14 @@ impl Vault {
                 value,
                 password,
                 new_password,
-            } => self.set(name, value, password, new_password),
+            } => self.set(name, Some(value), None, password, new_password),
+            Request::Save {
+                name,
+                value,
+                mode,
+                password,
+                new_password,
+            } => self.set(name, value, mode, password, new_password),
             Request::Import {
                 secrets,
                 prefix_is_chosen,
@@ -311,26 +318,51 @@ impl Vault {
     fn set(
         &mut self,
         name: String,
-        value: Secret,
+        value: Option<Secret>,
+        mode: Option<Mode>,
         password: Option<Secret>,
         new_password: Option<Secret>,
     ) -> Outcome {
         check_name(&name)?;
-        check_value(&value)?;
+        if let Some(value) = &value {
+            check_value(value)?;
+        }
+        if value.is_none() && mode.is_none() {
+            return Err(Error::needs_fix("a save needs a value or a mode").into());
+        }
         let exists = match self.opened() {
             Ok(open) => open.content.secrets.contains_key(&name),
             Err(Reply::Need(Need::NewPassword)) => {
-                return self.create(BTreeMap::from([(name, value)]), new_password);
+                let value = value.ok_or_else(|| Error::not_found(&name))?;
+                return self.create(BTreeMap::from([(name, value)]), mode, new_password);
             }
             Err(reply) => return Err(reply),
         };
-        if exists {
-            self.authorized(password, Need::PasswordToReplace)?;
+        if !exists && value.is_none() {
+            return Err(Error::not_found(&name).into());
         }
-        self.change(|content| match content.secrets.get_mut(&name) {
-            Some(entry) => entry.value = value,
-            None => {
-                content.secrets.insert(name, new_entry(value));
+        if exists {
+            let need = if value.is_some() {
+                Need::PasswordToReplace
+            } else {
+                Need::Password
+            };
+            self.authorized(password, need)?;
+        }
+        self.change(move |content| {
+            let entry = match content.secrets.entry(name) {
+                std::collections::btree_map::Entry::Occupied(mut entry) => {
+                    if let Some(value) = value {
+                        entry.get_mut().value = value;
+                    }
+                    entry.into_mut()
+                }
+                std::collections::btree_map::Entry::Vacant(entry) => {
+                    entry.insert(new_entry(value.expect("new secrets need a value")))
+                }
+            };
+            if let Some(mode) = mode {
+                entry.mode = mode;
             }
         })?;
         Ok(if exists { Reply::Replaced } else { Reply::Done })
@@ -351,7 +383,7 @@ impl Vault {
         let stored = match self.opened() {
             Ok(open) => &open.content.secrets,
             Err(Reply::Need(Need::NewPassword)) => {
-                self.create(secrets, new_password)?;
+                self.create(secrets, None, new_password)?;
                 return Ok(Reply::Imported { added, replaced: 0 });
             }
             Err(reply) => return Err(reply),
@@ -398,7 +430,12 @@ impl Vault {
         })
     }
 
-    fn create(&mut self, secrets: BTreeMap<String, Secret>, password: Option<Secret>) -> Outcome {
+    fn create(
+        &mut self,
+        secrets: BTreeMap<String, Secret>,
+        mode: Option<Mode>,
+        password: Option<Secret>,
+    ) -> Outcome {
         let password = password.ok_or(Reply::Need(Need::NewPassword))?;
         check_password(&password)?;
         let content = Content {
@@ -406,7 +443,13 @@ impl Vault {
             settings: Settings::default(),
             secrets: secrets
                 .into_iter()
-                .map(|(name, value)| (name, new_entry(value)))
+                .map(|(name, value)| {
+                    let mut entry = new_entry(value);
+                    if let Some(mode) = mode {
+                        entry.mode = mode;
+                    }
+                    (name, entry)
+                })
                 .collect(),
         };
         self.write(content, password)?;

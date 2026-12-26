@@ -92,6 +92,10 @@ impl Main {
         self.bin.upcast_ref()
     }
 
+    pub fn saving_settings(&self) -> bool {
+        !self.settings.controls.is_sensitive()
+    }
+
     pub fn focus(&self) {
         self.search.grab_focus();
     }
@@ -114,7 +118,13 @@ impl Main {
         let content = adw::ToolbarView::builder().content(&self.pages).build();
         content.add_top_bar(&self.header(&title));
         self.split.set_content(Some(&content));
-        self.split.set_sidebar(Some(&self.sidebar(&title)));
+        let sidebar = self.sidebar(&title);
+        self.settings
+            .controls
+            .bind_property("sensitive", &sidebar, "sensitive")
+            .sync_create()
+            .build();
+        self.split.set_sidebar(Some(&sidebar));
 
         self.list.set_factory(Some(&self.factory()));
         let main = Rc::downgrade(self);
@@ -198,6 +208,13 @@ impl Main {
         header.pack_end(&lock);
         header.pack_end(&add);
         header.pack_end(&self.fold);
+        for button in [&toggle, &lock] {
+            self.settings
+                .controls
+                .bind_property("sensitive", button, "sensitive")
+                .sync_create()
+                .build();
+        }
         for (widget, name) in [
             (self.search.upcast_ref::<gtk::Widget>(), "visible"),
             (add.upcast_ref(), "visible"),

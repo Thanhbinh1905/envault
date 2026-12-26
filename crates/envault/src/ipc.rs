@@ -45,6 +45,14 @@ pub enum Request {
         password: Option<Secret>,
         new_password: Option<Secret>,
     },
+    Save {
+        name: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        value: Option<Secret>,
+        mode: Option<Mode>,
+        password: Option<Secret>,
+        new_password: Option<Secret>,
+    },
     Import {
         secrets: BTreeMap<String, Secret>,
         /// The User or `envault.toml` chose the prefix, so it may hold other secrets.

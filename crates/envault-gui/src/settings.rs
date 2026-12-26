@@ -20,6 +20,8 @@ use crate::{app::App, kit};
 pub struct Page {
     app: Rc<App>,
     page: gtk::ScrolledWindow,
+    pub controls: gtk::Box,
+    busy: kit::Busy,
     popup: Choice<Popup>,
     approval: Choice<Approval>,
     sign_out: Choice<Option<u32>>,
@@ -113,6 +115,8 @@ impl Page {
             page: gtk::ScrolledWindow::builder()
                 .hscrollbar_policy(gtk::PolicyType::Never)
                 .build(),
+            controls: kit::class(kit::column(0, &[]), "setp"),
+            busy: kit::Busy::new(),
             popup: Choice::new(labelled(&[Popup::System, Popup::App], popup_text)),
             approval: Choice::new(labelled(
                 &[Approval::Button, Approval::Password],
@@ -127,12 +131,33 @@ impl Page {
         let appearance = gtk::DropDown::from_strings(&kit::APPEARANCES);
         appearance.set_valign(gtk::Align::Center);
         appearance.set_selected(kit::appearance() as u32);
-        let this = Rc::clone(app);
+        let settings = Rc::downgrade(&page);
         appearance.connect_selected_notify(move |list| {
-            if let Err(error) = kit::set_appearance(list.selected() as usize) {
-                list.set_selected(kit::appearance() as u32);
-                this.toast(&kit::sentence(&error.message));
+            let Some(page) = settings.upgrade() else {
+                return;
+            };
+            if !page.controls.is_sensitive() {
+                return;
             }
+            page.busy.set(true, "Saving…");
+            let list = list.clone();
+            let at = list.selected() as usize;
+            glib::spawn_future_local(async move {
+                let saved = gtk::gio::spawn_blocking(move || kit::save_appearance(at)).await;
+                let problem = match saved {
+                    Ok(Ok(())) => {
+                        kit::show_appearance(at);
+                        None
+                    }
+                    Ok(Err(error)) => Some(kit::sentence(&error.message)),
+                    Err(_) => Some("The request failed".to_owned()),
+                };
+                if let Some(problem) = &problem {
+                    list.set_selected(kit::appearance() as u32);
+                    page.app.toast(problem);
+                }
+                page.finish(problem.is_none());
+            });
         });
         let rows = [
             ("Appearance", appearance.upcast_ref()),
@@ -145,16 +170,21 @@ impl Page {
             ("Lock the vault after", page.auto_lock.list.upcast_ref()),
             ("Master password", password.upcast_ref::<gtk::Widget>()),
         ];
-        let column = kit::class(kit::column(0, &[]), "setp");
         for (at, (name, control)) in rows.into_iter().enumerate() {
             let label = kit::label(name, "");
             label.set_hexpand(true);
             control
                 .update_relation(&[gtk::accessible::Relation::LabelledBy(&[label.upcast_ref()])]);
             let row = kit::row(12, &[label.upcast_ref(), control]);
-            column.append(&kit::class(row, if at == 0 { "set first" } else { "set" }));
+            page.controls
+                .append(&kit::class(row, if at == 0 { "set first" } else { "set" }));
         }
-        page.page.set_child(Some(&column));
+        page.busy.controls(&page.controls);
+        let content = kit::column(
+            0,
+            &[page.busy.widget.upcast_ref(), page.controls.upcast_ref()],
+        );
+        page.page.set_child(Some(&content));
         page.watch(|page| &page.popup, Setting::Popup);
         page.watch(|page| &page.approval, Setting::Approval);
         page.watch(|page| &page.sign_out, Setting::GuiSignOut);
@@ -177,7 +207,14 @@ impl Page {
             let Some(value) = choice(&page).picked() else {
                 return;
             };
-            glib::spawn_future_local(async move { page.change(setting(value)).await });
+            if !page.controls.is_sensitive() {
+                return;
+            }
+            page.busy.set(true, "Saving…");
+            glib::spawn_future_local(async move {
+                let saved = page.change(setting(value)).await;
+                page.finish(saved);
+            });
         });
     }
 
@@ -185,12 +222,17 @@ impl Page {
         self.request(None).await
     }
 
-    async fn change(&self, setting: Setting) {
+    fn finish(&self, saved: bool) {
+        self.busy.set(false, "");
+        self.app.settings_finished(saved);
+    }
+
+    async fn change(&self, setting: Setting) -> bool {
         if let Err(error) = self.request(Some(setting)).await {
             self.app.toast(&kit::sentence(&error.message));
             // Show the value that is still in force.
             let _ = self.load().await;
-            return;
+            return false;
         }
         if let Setting::Approval(Approval::Password) = setting {
             match polkit::install_hint() {
@@ -199,6 +241,7 @@ impl Page {
                 Err(error) => self.app.toast(&kit::sentence(&error.message)),
             }
         }
+        true
     }
 
     async fn request(&self, change: Option<Setting>) -> Result<()> {
@@ -257,23 +300,26 @@ fn change_password(app: &Rc<App>) {
         .build();
     let cancel = kit::button("Cancel", "ghost");
     let save = kit::button("Change password", "primary");
+    let busy = kit::Busy::new();
+    let actions = kit::row(
+        8,
+        &[
+            kit::spacer().upcast_ref(),
+            cancel.upcast_ref(),
+            save.upcast_ref(),
+        ],
+    );
     let body = kit::column(
         18,
         &[
             kit::wrapped("Change the master password", "sh").upcast_ref(),
             fields.upcast_ref(),
-            kit::row(
-                8,
-                &[
-                    kit::spacer().upcast_ref(),
-                    cancel.upcast_ref(),
-                    save.upcast_ref(),
-                ],
-            )
-            .upcast_ref(),
+            actions.upcast_ref(),
         ],
     );
-    kit::fill_dialog(&dialog, &body);
+    busy.controls(&body);
+    let content = kit::column(18, &[busy.widget.upcast_ref(), body.upcast_ref()]);
+    kit::fill_dialog(&dialog, &content);
     let closed = dialog.clone();
     cancel.connect_clicked(move |_| {
         closed.close();
@@ -281,7 +327,7 @@ fn change_password(app: &Rc<App>) {
     let default = save.clone();
     current.connect_changed(|entry| entry.remove_css_class("err"));
     let (this, shown) = (Rc::clone(app), dialog.clone());
-    save.connect_clicked(move |save| {
+    save.connect_clicked(move |_| {
         if kit::text(&current).is_empty() {
             current.grab_focus();
             return kit::show_problem(&problem, "Enter the current master password.");
@@ -295,17 +341,21 @@ fn change_password(app: &Rc<App>) {
             return kit::show_problem(&problem, "The passwords differ. Nothing was changed.");
         }
         kit::show_problem(&problem, "");
-        save.set_sensitive(false);
-        let (app, dialog, save) = (Rc::clone(&this), shown.clone(), save.clone());
+        shown.set_can_close(false);
+        busy.set(true, "Changing password…");
+        let old_password = kit::text(&current);
+        let (app, dialog, busy) = (Rc::clone(&this), shown.clone(), busy.clone());
         let (current, problem) = (current.clone(), problem.clone());
         glib::spawn_future_local(async move {
-            match app.change_password(kit::text(&current), password).await {
+            let result = app.change_password(old_password, password).await;
+            busy.set(false, "");
+            dialog.set_can_close(true);
+            match result {
                 Ok(()) => {
                     dialog.force_close();
                     app.toast("Changed the master password. Older backups open with the old one");
                 }
                 Err(error) => {
-                    save.set_sensitive(true);
                     if error.code == kit::REFUSED {
                         let text = "Wrong current password. Nothing was changed.";
                         current.add_css_class("err");

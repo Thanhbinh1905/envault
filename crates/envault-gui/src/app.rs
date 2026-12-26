@@ -35,6 +35,7 @@ pub struct App {
     password: RefCell<Option<Secret>>,
     last_use: Cell<Duration>,
     main: RefCell<Option<Rc<Main>>>,
+    close_after_settings: Cell<bool>,
     pub dialog: RefCell<Option<Rc<Dialog>>>,
     /// The unsaved edit that was open at the sign-out.
     kept: RefCell<Option<Edit>>,
@@ -64,6 +65,7 @@ impl App {
             password: RefCell::default(),
             last_use: Cell::new(now()),
             main: RefCell::default(),
+            close_after_settings: Cell::default(),
             dialog: RefCell::default(),
             kept: RefCell::default(),
             heading: RefCell::default(),
@@ -76,7 +78,9 @@ impl App {
 
         let this = Rc::clone(&app);
         app.window.connect_close_request(move |window| {
-            if this.has_tray.load(Ordering::Relaxed) {
+            if this.saving_settings() {
+                this.close_after_settings.set(true);
+            } else if this.has_tray.load(Ordering::Relaxed) {
                 window.set_visible(false);
             } else {
                 this.quit();
@@ -119,8 +123,24 @@ impl App {
         add("quit", Self::quit);
     }
 
+    fn saving_settings(&self) -> bool {
+        self.main
+            .borrow()
+            .as_ref()
+            .is_some_and(|main| main.saving_settings())
+    }
+
+    pub fn settings_finished(&self, saved: bool) {
+        if self.close_after_settings.replace(false) && saved {
+            self.window.close();
+        }
+    }
+
     /// An edit can be open or kept, and the window can be hidden.
     fn quit(self: &Rc<Self>) {
+        if self.saving_settings() {
+            return;
+        }
         let Some(application) = self.window.application() else {
             return;
         };
@@ -293,6 +313,7 @@ impl App {
             return;
         }
         self.main.take();
+        self.close_after_settings.set(false);
         if let Some(dialog) = self.dialog.take() {
             self.kept.replace(dialog.edit());
         }
@@ -329,6 +350,9 @@ impl App {
     }
 
     pub async fn lock(self: &Rc<Self>) {
+        if self.saving_settings() {
+            return;
+        }
         match daemon::send(Request::Lock).await {
             Ok(_) => self.sign_out(),
             Err(error) => self.toast(&kit::sentence(&error.message)),

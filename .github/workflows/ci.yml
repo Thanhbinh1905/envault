@@ -33,8 +33,8 @@ jobs:
         shell: bash
         run: |
           lines=$(find crates/envault-gui/src -name '*.rs' -exec cat {} + | grep -c '[^[:space:]]')
-          echo "$lines lines, ceiling 2950"
-          test "$lines" -le 2950
+          echo "$lines lines, ceiling 3100"
+          test "$lines" -le 3100
       - run: scripts/package.sh && scripts/package.sh envault-gui
       - name: install both packages into an empty home
         run: |

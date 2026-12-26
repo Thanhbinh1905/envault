@@ -46,6 +46,7 @@ pub struct Dialog {
     name: Name,
     value: gtk::PasswordEntry,
     value_label: gtk::Label,
+    controls: gtk::Box,
     modes: Vec<(Mode, gtk::ToggleButton)>,
     /// The new master password and its repetition, for the first secret.
     passwords: Option<[gtk::PasswordEntry; 2]>,
@@ -55,6 +56,7 @@ pub struct Dialog {
     problem: gtk::Label,
     close: gtk::Button,
     save: gtk::Button,
+    busy: kit::Busy,
     is_busy: Cell<bool>,
 }
 
@@ -118,6 +120,7 @@ impl Dialog {
             name,
             value: kit::password(),
             value_label: kit::label("Value", "fl"),
+            controls: kit::column(18, &[]),
             modes,
             passwords: creates_vault.then(|| [kit::password(), kit::password()]),
             stored: RefCell::default(),
@@ -125,8 +128,10 @@ impl Dialog {
             problem: kit::problem(),
             close: kit::button(if is_new { "Cancel" } else { "Close" }, "ghost"),
             save: kit::button(if is_new { "Add secret" } else { "Save" }, "primary"),
+            busy: kit::Busy::new(),
             is_busy: Cell::new(false),
         });
+
         this.set_mode(mode);
         this.build(held);
         this.connect();
@@ -152,7 +157,7 @@ impl Dialog {
         for (_, button) in &self.modes {
             modes.append(button);
         }
-        let body = kit::column(18, &[]);
+        let body = &self.controls;
         match &self.name {
             Name::Stored(path) => {
                 let (prefix, name) = vault::split_name(path);
@@ -211,8 +216,10 @@ impl Dialog {
         foot.append(&kit::spacer());
         foot.append(&self.close);
         foot.append(&self.save);
-        body.append(&foot);
-        kit::fill_dialog(&self.dialog, &body);
+        let content = kit::column(18, &[body.upcast_ref(), foot.upcast_ref()]);
+        self.busy.controls(&content);
+        let content = kit::column(12, &[self.busy.widget.upcast_ref(), content.upcast_ref()]);
+        kit::fill_dialog(&self.dialog, &content);
         self.dialog.set_default_widget(Some(&self.save));
     }
 
@@ -275,6 +282,9 @@ impl Dialog {
         let this = Rc::downgrade(self);
         self.close.connect_clicked(move |_| {
             let Some(this) = this.upgrade() else { return };
+            if this.is_busy.get() {
+                return;
+            }
             let says_discard = matches!(this.name, Name::Stored(_)) && this.edit().is_some();
             if says_discard {
                 this.dialog.force_close();
@@ -310,6 +320,9 @@ impl Dialog {
     /// Fetches the stored value, then puts a kept edit on top of it.
     fn load(self: &Rc<Self>, edit: Option<Edit>) {
         self.value.set_sensitive(false);
+        for (_, mode) in &self.modes {
+            mode.set_sensitive(false);
+        }
         let this = Rc::clone(self);
         glib::spawn_future_local(async move {
             let value = match window::value(&this.app, &this.path()).await {
@@ -318,8 +331,13 @@ impl Dialog {
                     // The secret can be gone, but the User still wants what they typed.
                     if let Some(edit) = edit {
                         this.set_value(edit.value.as_ref());
+                        this.set_mode(edit.mode);
                         this.value.set_sensitive(true);
                     }
+                    for (_, mode) in &this.modes {
+                        mode.set_sensitive(true);
+                    }
+                    this.update();
                     return this.fail(&error);
                 }
             };
@@ -330,6 +348,9 @@ impl Dialog {
                 this.set_mode(edit.mode);
             }
             this.value.set_sensitive(true);
+            for (_, mode) in &this.modes {
+                mode.set_sensitive(true);
+            }
             this.value.grab_focus();
             this.value.set_position(-1);
             this.update();
@@ -387,7 +408,8 @@ impl Dialog {
     }
 
     fn update(&self) {
-        self.dialog.set_can_close(self.edit().is_none());
+        self.dialog
+            .set_can_close(self.edit().is_none() && !self.is_busy.get());
         let is_ready = match &self.name {
             Name::Stored(_) => {
                 let is_changed = self.edit().is_some();
@@ -412,17 +434,24 @@ impl Dialog {
             return;
         }
         kit::show_problem(&self.problem, "");
-        let label = self.save.label().unwrap_or_default();
-        self.save.set_label("Saving…");
         self.update();
-        let saved = self.save().await;
+        let message = format!("Saved {}", self.path());
+        self.perform("Saving…", self.save(), message).await;
+    }
+
+    async fn perform(
+        self: &Rc<Self>,
+        label: &str,
+        request: impl std::future::Future<Output = Result<()>>,
+        message: String,
+    ) {
+        let result = self.busy.run(label, request).await;
         self.is_busy.set(false);
-        self.save.set_label(&label);
         self.update();
-        match saved {
+        match result {
             Ok(()) => {
                 self.dialog.force_close();
-                self.app.toast(&format!("Saved {}", self.path()));
+                self.app.toast(&message);
                 self.app.reload();
             }
             Err(error) => self.fail(&error),
@@ -430,38 +459,33 @@ impl Dialog {
     }
 
     async fn save(self: &Rc<Self>) -> Result<()> {
-        let (name, value, mode) = (self.path(), kit::text(&self.value), self.mode());
+        let (name, mode) = (self.path(), self.mode());
         if let Some(entries) = &self.passwords {
-            return self.create_vault(entries, name, value, mode).await;
+            return self
+                .create_vault(entries, name, kit::text(&self.value), mode)
+                .await;
         }
         let is_new = matches!(self.name, Name::New(_));
-        if is_new || self.has_new_value() {
-            let set = |password: Option<Secret>| Request::Set {
-                name: name.clone(),
-                value: value.clone(),
-                // Without the password the daemon refuses to replace a value.
-                password: password.filter(|_| !is_new),
-                new_password: None,
-            };
-            match self.app.send(set).await? {
-                Reply::Done | Reply::Replaced => {}
-                Reply::Need(Need::PasswordToReplace) => {
-                    return Err(Error::needs_fix(format!(
-                        "{name} already exists. Open it in the list to change it"
-                    )));
-                }
-                _ => return Err(Error::version_mismatch()),
+        let value = self.has_new_value().then(|| kit::text(&self.value));
+        let mode = (mode != self.stored_mode).then_some(mode);
+        let set = |password: Option<Secret>| Request::Save {
+            name: name.clone(),
+            value: value.clone(),
+            mode,
+            password: password.filter(|_| !is_new),
+            new_password: None,
+        };
+        match self.app.send(set).await? {
+            Reply::Done | Reply::Replaced => {}
+            Reply::Need(Need::PasswordToReplace) => {
+                return Err(Error::needs_fix(format!(
+                    "{name} already exists. Open it in the list to change it"
+                )));
             }
-            self.stored.replace(Some(value));
+            _ => return Err(Error::version_mismatch()),
         }
-        if mode != self.stored_mode {
-            let names = vec![name];
-            let change = |password| Request::Mode {
-                names,
-                mode,
-                password,
-            };
-            self.app.send(change).await?;
+        if let Some(value) = value {
+            self.stored.replace(Some(value));
         }
         Ok(())
     }
@@ -488,9 +512,10 @@ impl Dialog {
         if daemon::status().await? != State::None {
             return Err(self.vault_exists());
         }
-        let set = Request::Set {
+        let set = Request::Save {
             name: name.clone(),
-            value,
+            value: Some(value),
+            mode: Some(mode),
             password: None,
             new_password: Some(password.clone()),
         };
@@ -498,14 +523,6 @@ impl Dialog {
             Reply::Done => {}
             Reply::Need(_) => return Err(self.vault_exists()),
             _ => return Err(Error::version_mismatch()),
-        }
-        if mode != Mode::Always {
-            let change = Request::Mode {
-                names: vec![name],
-                mode,
-                password: Some(password.clone()),
-            };
-            daemon::send(change).await?;
         }
         self.app.sign_in(password).await
     }
@@ -542,6 +559,9 @@ impl Dialog {
     }
 
     fn ask_delete(self: &Rc<Self>) {
+        if self.is_busy.get() {
+            return;
+        }
         let path = self.path();
         let (prefix, name) = vault::split_name(&path);
         let body =
@@ -551,20 +571,24 @@ impl Dialog {
         let this = Rc::downgrade(self);
         alert.connect_response(Some("ok"), move |_, _| {
             let Some(this) = this.upgrade() else { return };
+            if this.is_busy.replace(true) {
+                return;
+            }
+            this.update();
+            let name = this.path();
+            let message = format!("Deleted {name}");
+            let remove = move |password| Request::Remove {
+                name: name.clone(),
+                password,
+            };
+            let app = Rc::clone(&this.app);
             glib::spawn_future_local(async move {
-                let name = this.path();
-                let remove = |password| Request::Remove {
-                    name: name.clone(),
-                    password,
-                };
-                match this.app.send(remove).await {
-                    Ok(_) => {
-                        this.dialog.force_close();
-                        this.app.toast(&format!("Deleted {name}"));
-                        this.app.reload();
-                    }
-                    Err(error) => this.fail(&error),
-                }
+                this.perform(
+                    "Deleting…",
+                    async move { app.send(remove).await.map(|_| ()) },
+                    message,
+                )
+                .await;
             });
         });
         alert.present(Some(&self.dialog));

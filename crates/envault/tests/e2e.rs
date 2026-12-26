@@ -3,11 +3,16 @@
 use std::{
     env, fs,
     io::{Read, Write},
-    os::unix::fs::PermissionsExt,
+    os::unix::{fs::PermissionsExt, net::UnixStream},
     path::{Path, PathBuf},
     process::{Child, Command, Output, Stdio},
     thread,
     time::{Duration, Instant},
+};
+
+use envault::{
+    ipc::{self, Reply, Request, Secret},
+    vault::Mode,
 };
 
 const ENVAULT: &str = env!("CARGO_BIN_EXE_envault");
@@ -263,6 +268,51 @@ fn only_the_password_reveals_replaces_or_deletes() {
     assert_eq!(lab.typed("set shop/NEW", &["value"]).0, 78);
     assert_eq!(fs::read(lab.vault()).unwrap(), changed);
     assert_eq!(lab.piped("list").status.code(), Some(78));
+}
+
+#[test]
+fn mode_only_save_keeps_the_value_changed_since_dialog_load() {
+    let lab = Lab::new("save-mode");
+    lab.succeeds("set shop/KEY", &["old-value", "pass", "pass"]);
+    assert!(
+        lab.succeeds("show shop/KEY", &["pass"])
+            .contains("old-value")
+    );
+    lab.succeeds("set shop/KEY", &["new-value", "pass"]);
+
+    let save_mode = || {
+        let mut stream =
+            UnixStream::connect(lab.home.join(".local/share/envault/envault.sock")).unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(120)))
+            .unwrap();
+        let request = Request::Save {
+            name: "shop/KEY".to_owned(),
+            value: None,
+            mode: Some(Mode::Never),
+            password: Some(Secret::new("pass".to_owned())),
+            new_password: None,
+        };
+        assert!(
+            serde_json::to_value(&request).unwrap()["Save"]
+                .get("value")
+                .is_none()
+        );
+        ipc::send(&mut stream, &request, &[]).unwrap();
+        ipc::receive::<Reply>(&mut stream).unwrap().0
+    };
+    assert!(matches!(save_mode(), Reply::Replaced));
+    assert_eq!(lab.list(), "shop/KEY  never\n");
+    assert!(
+        lab.succeeds("show shop/KEY", &["pass"])
+            .contains("new-value")
+    );
+
+    lab.succeeds("remove shop/KEY", &["pass"]);
+    assert!(
+        matches!(save_mode(), Reply::Failed(error) if error.message.contains("is not in the vault"))
+    );
+    assert_eq!(lab.list(), "The vault holds no secrets.\n");
 }
 
 fn finish(run: Child) -> (i32, String, String) {
