@@ -10,16 +10,6 @@
       </object>
     </child>
     <child>
-      <object class="GtkButton" id="name">
-        <property name="valign">center</property>
-        <property name="focus-on-click">false</property>
-        <property name="icon-name">format-text-plaintext-symbolic</property>
-        <property name="tooltip-text">Copy name (Ctrl+C)</property>
-        <accessibility><property name="label">Copy name (Ctrl+C)</property></accessibility>
-        <style><class name="flat"/><class name="peek"/></style>
-      </object>
-    </child>
-    <child>
       <object class="GtkPopover">
         <property name="autohide">false</property>
         <property name="has-arrow">false</property>
@@ -34,14 +24,23 @@
         </property>
       </object>
     </child>
+  </object>
+  <object class="GtkBox" id="title">
+    <property name="halign">start</property>
+    <child>
+      <object class="GtkButton" id="name">
+        <property name="focus-on-click">false</property>
+        <property name="cursor"><object class="GdkCursor"><property name="name">pointer</property></object></property>
+        <style><class name="copy-name"/></style>
+      </object>
+    </child>
     <child>
       <object class="GtkPopover">
         <property name="autohide">false</property>
         <property name="has-arrow">false</property>
         <property name="can-focus">false</property>
         <property name="can-target">false</property>
-        <property name="position">top</property>
-        <property name="halign">end</property>
+        <property name="position">right</property>
         <style><class name="copy-hint"/></style>
         <property name="visible" bind-source="name" bind-property="has-focus" bind-flags="sync-create"/>
         <property name="child">
