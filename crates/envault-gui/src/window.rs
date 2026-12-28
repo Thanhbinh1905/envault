@@ -490,8 +490,6 @@ impl Main {
                 // The name takes the width that is left, and the tooltip holds all of it.
                 name.set_ellipsize(pango::EllipsizeMode::Middle);
                 name.set_width_chars(8);
-                name.set_max_width_chars(8);
-                name.set_hexpand(true);
                 let state = if self.held(&node.path).is_empty() {
                     kit::label(kit::mode_text(*mode), "mode")
                 } else {
@@ -499,6 +497,8 @@ impl Main {
                 };
                 let ui = gtk::Builder::from_string(include_str!("../data/copy-actions.ui"));
                 let named = ui.object::<gtk::Button>("name").expect("name button");
+                named.set_child(Some(&name));
+                kit::set_name(&named, &format!("Copy the name {} (Ctrl+C)", node.path));
                 let (app, path) = (Rc::clone(&self.app), node.path.clone());
                 named.connect_clicked(move |_| app.copy_name(&path));
                 let copy = ui.object::<gtk::Button>("value").expect("value button");
@@ -509,7 +509,7 @@ impl Main {
                         main.copy(path.clone());
                     }
                 });
-                expander.set_child(Some(&name));
+                expander.set_child(ui.object::<gtk::Box>("title").as_ref());
                 line.append(&state);
                 line.append(&ui.object::<gtk::Box>("actions").expect("copy actions"));
             }
