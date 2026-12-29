@@ -20,15 +20,22 @@ envault prevents accidents. It does not stop a hostile program that runs as your
 
 ## Install
 
-You need an x86_64 Linux desktop with systemd. On Ubuntu:
+You need an x86_64 Linux desktop with systemd. On Ubuntu 24.04 or newer, install the `.deb` package for the core program and app. The app needs GTK 4.14 and libadwaita 1.5, included in Ubuntu 24.04:
+
+Download `envault.deb` from the [latest release](https://github.com/Thanhbinh1905/envault/releases/latest), then install it:
 
 ```sh
-sudo apt install curl zenity pinentry-gnome3
+sudo apt install ./envault.deb
+```
+
+To install from source or on another supported Linux desktop, use the script:
+
+```sh
 curl -fsSL https://raw.githubusercontent.com/Thanhbinh1905/envault/main/install.sh | sh
 export PATH="$HOME/.local/bin:$PATH"
 ```
 
-To update, run the `curl` line again. The reference lists [what the installer changes](docs/reference.md#what-the-installer-does).
+The script installs the app by default. Use `--headless` to leave the app out, or `--remove` to remove the script install while keeping the vault. To update a script install, run the `curl` line again. The reference lists [what the installer changes](docs/reference.md#what-the-installer-does).
 
 ## First run
 
@@ -61,10 +68,7 @@ To change it, run `envault mode envault-demo/DEMO_KEY once`. In every mode, `run
 
 The app shows your secrets in a window and adds a tray icon. It needs GTK 4.14 and libadwaita 1.5, which Ubuntu 24.04 has:
 
-```sh
-sudo apt install libgtk-4-1 libadwaita-1-0
-curl -fsSL https://raw.githubusercontent.com/Thanhbinh1905/envault/main/install.sh | sh -s -- --gui
-```
+The `.deb` installs the app and adds envault to your applications menu. For a script install, the app is included by default.
 
 Open envault from your applications menu, or run `envault-gui`.
 

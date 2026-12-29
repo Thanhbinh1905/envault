@@ -35,19 +35,46 @@ jobs:
           lines=$(find crates/envault-gui/src -name '*.rs' -exec cat {} + | grep -c '[^[:space:]]')
           echo "$lines lines, ceiling 3100"
           test "$lines" -le 3100
-      - run: scripts/package.sh && scripts/package.sh envault-gui
+      - run: scripts/package.sh
+      - name: install the .deb in clean Ubuntu 24.04
+        run: |
+          docker run --rm -v "$PWD/dist:/dist:ro" ubuntu:24.04 sh -ec '
+            apt-get update -qq
+            mkdir -p /home/example/.local/bin /home/example/.local/share/envault
+            : > /home/example/.local/bin/envault
+            : > /home/example/.local/share/envault/vault.age
+            apt-get install -y --no-install-recommends /dist/envault.deb >/tmp/install.log 2>&1 || { cat /tmp/install.log; exit 1; }
+            grep -F "As the account that installed it, run sh /usr/share/envault/install.sh --remove so the packaged commands can take precedence." /tmp/install.log
+            envault --version
+            envault-gui --version
+            HOME=/home/example sh /usr/share/envault/install.sh --remove
+            test ! -e /home/example/.local/bin/envault
+            test -f /home/example/.local/share/envault/vault.age
+          '
       - name: install both packages into an empty home
         run: |
           export HOME="$RUNNER_TEMP/home"
           mkdir -p "$HOME"
-          ENVAULT_RELEASE_BASE="file://$PWD/dist" sh -s -- --gui < install.sh
+          ENVAULT_RELEASE_BASE="file://$PWD/dist" sh < install.sh
           "$HOME/.local/bin/envault-gui" --version
           desktop-file-validate "$HOME/.local/share/applications/io.github.thanhbinh1905.envault.desktop"
+      - name: headless script install and removal keep the vault
+        run: |
+          export HOME="$RUNNER_TEMP/headless"
+          mkdir -p "$HOME"
+          ENVAULT_RELEASE_BASE="file://$PWD/dist" sh -s -- --headless < install.sh
+          test ! -e "$HOME/.local/bin/envault-gui"
+          mkdir -p "$HOME/.local/share/envault"
+          : > "$HOME/.local/share/envault/vault.age"
+          sh -s -- --remove < install.sh
+          test ! -e "$HOME/.local/bin/envault"
+          test -f "$HOME/.local/share/envault/vault.age"
   installer:
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
+      - run: sudo apt-get update && sudo apt-get install --yes libgtk-4-dev libadwaita-1-dev
       - run: shellcheck install.sh scripts/package.sh scripts/skill.sh
       - run: scripts/package.sh
       - name: install the built release into an empty home

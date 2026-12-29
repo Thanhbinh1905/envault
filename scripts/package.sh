@@ -1,23 +1,69 @@
 #!/bin/sh
-# Builds the release files of a package into dist/: the archive that install.sh downloads and its
-# checksum. Usage: package.sh [envault|envault-gui]
 set -eu
 cd "$(dirname "$0")/.."
 
-package=${1:-envault}
+package=${1:-all}
 case $package in
   envault) set -- -C "$PWD/skills/envault" SKILL.md ;;
   envault-gui)
     id=io.github.thanhbinh1905.envault
     set -- -C "$PWD/crates/envault-gui/data" "$id.desktop" "$id.png"
     ;;
-  *) echo 'usage: package.sh [envault|envault-gui]' >&2 && exit 2 ;;
+  all|deb) set -- ;;
+  *) echo 'usage: package.sh [all|deb|envault|envault-gui]' >&2 && exit 2 ;;
 esac
 
-archive=$package-x86_64-linux.tar.gz
-cargo build --release --locked --package "$package"
-mkdir -p dist
-tar -czf "dist/$archive" --owner=0 --group=0 \
-  -C "${CARGO_TARGET_DIR:-$PWD/target}/release" "$package" "$@"
-cd dist
-sha256sum "$archive" >"$archive.sha256"
+build_archive() {
+  name=$1
+  shift
+  cargo build --release --locked --package "$name"
+  mkdir -p dist
+  tar -czf "dist/$name-x86_64-linux.tar.gz" --owner=0 --group=0 \
+    -C "${CARGO_TARGET_DIR:-$PWD/target}/release" "$name" "$@"
+  (cd dist && sha256sum "$name-x86_64-linux.tar.gz" >"$name-x86_64-linux.tar.gz.sha256")
+}
+
+if [ "$package" = envault ]; then
+  build_archive envault -C "$PWD/skills/envault" SKILL.md
+  exit
+fi
+if [ "$package" = envault-gui ]; then
+  id=io.github.thanhbinh1905.envault
+  build_archive envault-gui -C "$PWD/crates/envault-gui/data" "$id.desktop" "$id.png"
+  exit
+fi
+
+build_archive envault -C "$PWD/skills/envault" SKILL.md
+id=io.github.thanhbinh1905.envault
+build_archive envault-gui -C "$PWD/crates/envault-gui/data" "$id.desktop" "$id.png"
+version=$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[0].version')
+root=$PWD/dist/deb
+rm -rf "$root"
+mkdir -p "$root/DEBIAN" "$root/usr/bin" "$root/usr/share/applications" \
+  "$root/usr/share/icons/hicolor/256x256/apps" "$root/usr/share/envault"
+install -m 0755 "${CARGO_TARGET_DIR:-$PWD/target}/release/envault" "$root/usr/bin/envault"
+install -m 0755 "${CARGO_TARGET_DIR:-$PWD/target}/release/envault-gui" "$root/usr/bin/envault-gui"
+install -m 0644 "crates/envault-gui/data/$id.desktop" "$root/usr/share/applications/$id.desktop"
+install -m 0644 "crates/envault-gui/data/$id.png" "$root/usr/share/icons/hicolor/256x256/apps/$id.png"
+install -m 0755 install.sh "$root/usr/share/envault/install.sh"
+cat >"$root/DEBIAN/control" <<CONTROL
+Package: envault
+Version: $version
+Section: utils
+Priority: optional
+Architecture: amd64
+Depends: git, curl, zenity, pinentry-gnome3, libgtk-4-1, libadwaita-1-0
+Maintainer: envault maintainers
+Description: encrypted secret vault and desktop app
+ Store secrets in an encrypted vault and approve their use by commands.
+CONTROL
+cat >"$root/DEBIAN/postinst" <<'POSTINST'
+#!/bin/sh
+set -e
+if find /home /root -path '*/.local/bin/envault' -type f -print -quit 2>/dev/null | grep -q .; then
+  echo 'An older script install may take precedence over this package. As the account that installed it, run sh /usr/share/envault/install.sh --remove so the packaged commands can take precedence.' >&2
+fi
+exit 0
+POSTINST
+chmod 0755 "$root/DEBIAN/postinst"
+dpkg-deb --build --root-owner-group "$root" dist/envault.deb
