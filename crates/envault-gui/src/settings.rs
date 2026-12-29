@@ -331,19 +331,22 @@ fn backup_vault(app: &Rc<App>) {
 }
 
 fn backup_failed(app: &Rc<App>, path: std::path::PathBuf, error: daemon::BackupError) {
-    let date_not_saved = error.date_not_saved();
+    let (date_not_saved, error) = match error {
+        daemon::BackupError::Other(error) => (false, error),
+        daemon::BackupError::Date(error) => (true, error),
+    };
     let heading = if date_not_saved { "Backup date not saved" } else { "Backup not created" };
     let body = if date_not_saved {
         format!(
             "The backup was written to {}, but its date could not be recorded: {}",
             path.display(),
-            kit::sentence(error.message())
+            kit::sentence(&error.message)
         )
     } else {
         format!(
             "No backup was made at {}. {} Choose another location.",
             path.display(),
-            kit::sentence(error.message())
+            kit::sentence(&error.message)
         )
     };
     let alert = kit::alert(heading, &body, "Choose another location");
