@@ -386,6 +386,41 @@ fn a_backup_brings_a_deleted_vault_back() {
 }
 
 #[test]
+fn backup_age_resets_for_new_and_restored_vaults() {
+    let mut lab = Lab::new("backup-age");
+    lab.succeeds(
+        "set shop/OLD",
+        &["old", "copper-river-maple", "copper-river-maple"],
+    );
+    lab.succeeds("backup old.age", &[]);
+    let moved = lab.home.join(".local/share/envault/vault.old");
+    fs::rename(lab.vault(), moved).unwrap();
+    lab.kill_daemon();
+
+    lab.succeeds(
+        "set shop/NEW",
+        &["new", "copper-river-maple", "copper-river-maple"],
+    );
+    let status = lab.succeeds("status", &[]);
+    assert!(
+        status.contains("last backup is older than 7 days"),
+        "{status}"
+    );
+
+    lab.succeeds("backup new.age", &[]);
+    lab.succeeds("restore old.age", &["copper-river-maple"]);
+    let status = lab.succeeds("status", &[]);
+    assert!(
+        status.contains("last backup is older than 7 days"),
+        "{status}"
+    );
+    assert!(
+        lab.succeeds("show shop/OLD", &["copper-river-maple"])
+            .contains("old")
+    );
+}
+
+#[test]
 fn a_failed_restore_removes_its_recovery_copy() {
     let lab = Lab::new("failed-restore");
     lab.succeeds(

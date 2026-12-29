@@ -59,6 +59,11 @@ pub fn backup_is_old() -> Result<bool> {
     Ok(saved.is_none_or(|saved| now.saturating_sub(saved) > 7 * 24 * 60 * 60))
 }
 
+pub(crate) fn clear_backup_date() -> Result<()> {
+    let path = home()?.join(DATA_DIR).join("last-backup");
+    remove_if_present(&path).map_err(|error| Error::file("clear", &path, error))
+}
+
 pub fn record_backup() -> Result<()> {
     let path = home()?.join(DATA_DIR).join("last-backup");
     create_private_dir(path.parent().expect("backup marker has a parent"))?;

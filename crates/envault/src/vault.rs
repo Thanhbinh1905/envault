@@ -463,6 +463,7 @@ impl Vault {
                 })
                 .collect(),
         };
+        files::clear_backup_date()?;
         self.write(content, password)?;
         Ok(Reply::Done)
     }
@@ -698,9 +699,9 @@ impl Vault {
             let write_error = Error::file("write", &self.path, error);
             if kept_old {
                 let copy = files::sibling(&self.path, ".before-restore");
-                if let Err(error) = files::remove_if_present(&copy) {
+                if let Err(cleanup) = files::remove_if_present(&copy) {
                     return Err(Error::general(format!(
-                        "{}; cannot remove the unused recovery copy {}: {error}",
+                        "{}; cannot remove the unused recovery copy {}: {cleanup}",
                         write_error.message,
                         copy.display()
                     ))
@@ -710,6 +711,9 @@ impl Vault {
             return Err(write_error.into());
         }
         self.open = None;
+        files::clear_backup_date().map_err(|error| {
+            Error::general(format!("the vault was restored, but {}", error.message))
+        })?;
         Ok(Reply::Restored {
             secrets: content.secrets.len(),
             kept_old,
