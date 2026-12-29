@@ -149,10 +149,13 @@ main() {
   fetch envault
   if [ "${1:-}" != --headless ]; then
     if fetch_gui; then
+      archive=
       install_app=yes
     elif [ -n "$had_gui" ] || [ "${1:-}" = --gui ]; then
-      fail 'the app could not run.'
+      archive=
+      fail 'the app could not run. Use --headless to install only the core.'
     else
+      archive=
       echo 'The app cannot run here, so only the core will be installed. Use --headless to choose this on later installs.'
     fi
   fi

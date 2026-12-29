@@ -4,12 +4,7 @@ cd "$(dirname "$0")/.."
 
 package=${1:-all}
 case $package in
-  envault) set -- -C "$PWD/skills/envault" SKILL.md ;;
-  envault-gui)
-    id=io.github.thanhbinh1905.envault
-    set -- -C "$PWD/crates/envault-gui/data" "$id.desktop" "$id.png"
-    ;;
-  all) set -- ;;
+  envault | envault-gui | all) ;;
   *) echo 'usage: package.sh [all|envault|envault-gui]' >&2 && exit 2 ;;
 esac
 
