@@ -21,8 +21,22 @@ jobs:
           name: gui
           path: dist
           if-no-files-found: error
+  deb:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - run: sudo apt-get update && sudo apt-get install --yes libgtk-4-dev libadwaita-1-dev
+      - run: scripts/package.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: deb
+          path: dist/envault.deb
+          if-no-files-found: error
   release:
-    needs: gui
+    needs: [gui, deb]
     # The program needs the glibc of the runner or a newer one, so this is an old runner.
     runs-on: ubuntu-22.04
     env:
@@ -41,9 +55,13 @@ jobs:
             --event push --commit "$(git rev-parse HEAD)" --status success --json databaseId --jq length)
           test "$passed" -gt 0
       - uses: dtolnay/rust-toolchain@stable
-      - run: scripts/package.sh
+      - run: scripts/package.sh envault
       - uses: actions/download-artifact@v4
         with:
           name: gui
+          path: dist
+      - uses: actions/download-artifact@v4
+        with:
+          name: deb
           path: dist
       - run: gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes
