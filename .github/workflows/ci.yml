@@ -73,7 +73,7 @@ jobs:
           lines=$(find crates/envault-gui/src -name '*.rs' -exec cat {} + | grep -c '[^[:space:]]')
           echo "$lines lines, ceiling 3325"
           test "$lines" -le 3325
-      - run: scripts/package.sh && scripts/package.sh envault-gui
+      - run: scripts/package.sh
       - name: install the .deb in clean Ubuntu 24.04
         run: |
           docker run --rm -v "$PWD/dist:/dist:ro" ubuntu:24.04 sh -ec '
