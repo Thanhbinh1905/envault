@@ -20,16 +20,35 @@ pub async fn send(request: Request) -> Result<Reply> {
     blocking(move || client::request(&request)).await
 }
 
-pub async fn backup(path: PathBuf) -> Result<()> {
-    blocking(move || {
-        let (reply, sealed) = client::request_with_file(&Request::Backup, &[])?;
-        if !matches!(reply, Reply::Done) {
-            return Err(Error::version_mismatch());
+pub enum BackupError {
+    Request(Error),
+    Write(Error),
+    Record(Error),
+}
+
+impl BackupError {
+    pub fn message(&self) -> &str {
+        match self {
+            Self::Request(error) | Self::Write(error) | Self::Record(error) => &error.message,
         }
-        files::replace(&path, &sealed).map_err(|error| Error::file("write", &path, error))?;
-        files::record_backup()
+    }
+
+    pub fn date_not_saved(&self) -> bool {
+        matches!(self, Self::Record(_))
+    }
+}
+
+pub async fn backup(path: PathBuf) -> std::result::Result<(), BackupError> {
+    let result = gio::spawn_blocking(move || {
+        let (reply, sealed) = client::request_with_file(&Request::Backup, &[]).map_err(BackupError::Request)?;
+        if !matches!(reply, Reply::Done) {
+            return Err(BackupError::Request(Error::version_mismatch()));
+        }
+        files::replace(&path, &sealed).map_err(|error| BackupError::Write(Error::file("write", &path, error)))?;
+        files::record_backup().map_err(BackupError::Record)
     })
-    .await
+    .await;
+    result.unwrap_or_else(|_| Err(BackupError::Request(Error::general("the request failed"))))
 }
 
 pub async fn restore(path: PathBuf, password: Secret) -> Result<Reply> {

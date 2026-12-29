@@ -390,6 +390,7 @@ impl App {
     }
 
     pub fn restored_backup(self: &Rc<Self>, notice: String) {
+        self.kept.take();
         self.password.take();
         self.main.take();
         self.dialog.take();

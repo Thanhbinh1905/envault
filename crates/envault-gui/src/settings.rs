@@ -325,25 +325,25 @@ fn backup_vault(app: &Rc<App>) {
         };
         match daemon::backup(path.clone()).await {
             Ok(()) => app.reload(),
-            Err(error) => backup_failed(&app, path, &error),
+            Err(error) => backup_failed(&app, path, error),
         }
     });
 }
 
-fn backup_failed(app: &Rc<App>, path: std::path::PathBuf, error: &Error) {
-    let saved = path.try_exists().unwrap_or(false);
-    let heading = if saved { "Backup date not saved" } else { "Backup not created" };
-    let body = if saved {
+fn backup_failed(app: &Rc<App>, path: std::path::PathBuf, error: daemon::BackupError) {
+    let date_not_saved = error.date_not_saved();
+    let heading = if date_not_saved { "Backup date not saved" } else { "Backup not created" };
+    let body = if date_not_saved {
         format!(
-            "The backup file exists at {}. The app could not record its date: {}",
+            "The backup was written to {}, but its date could not be recorded: {}",
             path.display(),
-            kit::sentence(&error.message)
+            kit::sentence(error.message())
         )
     } else {
         format!(
             "No backup was made at {}. {} Choose another location.",
             path.display(),
-            kit::sentence(&error.message)
+            kit::sentence(error.message())
         )
     };
     let alert = kit::alert(heading, &body, "Choose another location");
@@ -398,7 +398,7 @@ fn restore_dialog(app: &Rc<App>, path: std::path::PathBuf, no_vault: bool) {
             if no_vault {
                 "There is no current vault to replace.".to_owned()
             } else {
-                "The current vault is locked. Restoring replaces it and keeps a dated copy.".to_owned()
+                "Restoring replaces the current vault and keeps a dated copy.".to_owned()
             }
         },
         |count| {
