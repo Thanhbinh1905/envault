@@ -86,6 +86,8 @@ In Codex, then run `/hooks` and trust the hook. To remove the hooks, delete the 
 
 ## Documentation
 
+- [Run an envault server](docs/server.md): deploy the sync server on your own VM
+- [Server API](docs/server-api.md): pairing, computer management, and the Git remote
 - [Reference](docs/reference.md): all commands, exit codes and settings
 - [Architecture](docs/architecture.md): how envault works, and [how to build it](docs/architecture.md#build-from-source)
 - [Vision](VISION.md): what envault will and will not become
