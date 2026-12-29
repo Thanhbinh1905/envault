@@ -569,7 +569,13 @@ fn parse_setting(key: Key, value: &str) -> Result<Setting> {
 fn backup(file: PathBuf) -> Result<()> {
     let (_, sealed) = client::request_with_file(&Request::Backup, &[])?;
     files::create_new(&file, &sealed).map_err(|error| Error::file("create", &file, error))?;
-    files::record_backup()?;
+    files::record_backup().map_err(|error| {
+        Error::general(format!(
+            "the backup was written to {}, but {}",
+            file.display(),
+            error.message
+        ))
+    })?;
     print(&format!(
         "Backed up the vault to {}. Your current master password opens it.\n",
         file.display()
@@ -587,6 +593,7 @@ fn restore(file: PathBuf) -> Result<()> {
         secrets,
         kept_old,
         kept_path,
+        warning,
     } = reply
     else {
         return Err(Error::version_mismatch());
@@ -597,8 +604,9 @@ fn restore(file: PathBuf) -> Result<()> {
     } else {
         String::new()
     };
+    let warning = warning.map_or_else(String::new, |warning| format!(" Warning: {warning}"));
     print(&format!(
-        "Restored {}.{old} The vault is locked.\n",
+        "Restored {}.{old}{warning} The vault is locked.\n",
         count(secrets, "secret")
     ))
 }

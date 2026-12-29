@@ -348,6 +348,22 @@ fn new_passwords_need_twelve_characters_and_status_warns_about_old_backups() {
 }
 
 #[test]
+fn backup_reports_the_written_file_when_its_date_cannot_be_recorded() {
+    let lab = Lab::new("backup-marker-failure");
+    lab.succeeds(
+        "set shop/KEY",
+        &["sk_fake", "copper-river-maple", "copper-river-maple"],
+    );
+    let marker = lab.home.join(".local/share/envault/last-backup");
+    fs::create_dir(&marker).unwrap();
+
+    let (code, screen) = lab.typed("backup copy.age", &[]);
+    assert_ne!(code, 0, "{screen}");
+    assert!(screen.contains("the backup was written to"), "{screen}");
+    assert!(lab.home.join("copy.age").exists());
+}
+
+#[test]
 fn a_backup_brings_a_deleted_vault_back() {
     let lab = Lab::new("backup");
     lab.succeeds(
@@ -474,12 +490,25 @@ fn restore_reports_its_recovery_copy_when_the_status_marker_cannot_be_written() 
     fs::create_dir(&marker).unwrap();
 
     let (code, screen) = lab.typed("restore copy.age", &["copper-river-maple"]);
-    assert_ne!(code, 0, "{screen}");
-    assert!(screen.contains("the vault was restored, but"), "{screen}");
+    assert_eq!(code, 0, "{screen}");
+    assert!(
+        screen.contains("Warning: The backup status could not be updated"),
+        "{screen}"
+    );
+    assert!(
+        screen.contains("old backup marker could not be cleared"),
+        "{screen}"
+    );
     let recovery = screen
         .split_once("The previous vault is saved at ")
-        .map(|(_, path)| path.trim().trim_end_matches('.'))
-        .expect("restore error reports its recovery file");
+        .map(|(_, text)| {
+            text.split(" Warning:")
+                .next()
+                .unwrap_or(text)
+                .trim()
+                .trim_end_matches('.')
+        })
+        .expect("restore warning reports its recovery file");
     assert!(recovery.contains("vault.age.before-restore-"), "{screen}");
     assert_eq!(fs::read(recovery).unwrap(), old_vault);
     assert_ne!(fs::read(lab.vault()).unwrap(), old_vault);

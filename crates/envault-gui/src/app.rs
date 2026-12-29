@@ -234,6 +234,11 @@ impl App {
                     this.show_state(state);
                     sign_in::password(&this, heading.as_ref(), this.kept.borrow().as_ref())
                 }
+                Err(_) if this.restore_notice.borrow().is_some() => {
+                    let heading = sign_in::heading("Backup restored");
+                    this.heading.replace(Some(heading.clone()));
+                    sign_in::password(&this, Some(&heading), this.kept.borrow().as_ref())
+                }
                 Err(error) => match daemon::is_installed().await {
                     Ok(false) => sign_in::not_installed(&this),
                     _ => sign_in::unreachable(&this, &error.message),
@@ -275,12 +280,13 @@ impl App {
     }
 
     async fn signed_in(self: &Rc<Self>, password: Secret) -> Result<()> {
-        self.restore_notice.take();
+        let restore_notice = self.restore_notice.take();
         self.password.replace(Some(password));
         self.last_use.set(now());
         let main = Main::new(self);
         if let Err(error) = main.load().await {
             self.password.take();
+            self.restore_notice.replace(restore_notice);
             return Err(error);
         }
         self.toasts.set_child(Some(main.widget()));

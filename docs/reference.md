@@ -19,8 +19,8 @@ The [README](../README.md) covers the installation and the first run.
 | `mode <name>... <never\|once\|always>` | Stores when a command needs your approval to use the secret | Yes |
 | `password` | Changes the master password | Yes |
 | `config [<key> <value>]` | Shows the settings or changes `auto-lock`, `approval`, `gui-sign-out` or `popup`. `config --help` lists the values | To change |
-| `backup <file>` | Copies the encrypted vault to a new file and records the backup time | No |
-| `restore <file>` | Replaces the vault and keeps the old one as a dated `vault.age.before-restore-*.age` file | That of the backup |
+| `backup <file>` | Copies the encrypted vault to a new file and records the backup time; reports if the file was written but its date could not be recorded | No |
+| `restore <file>` | Replaces the vault and keeps the old one as a dated `vault.age.before-restore-*.age` file; reports if the restore status could not be recorded | That of the backup |
 
 New master passwords need at least 12 characters. The published example `maple-river-copper` is refused; choose three unrelated words instead.
 

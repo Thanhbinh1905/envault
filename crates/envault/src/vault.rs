@@ -708,23 +708,18 @@ impl Vault {
             return Err(write_error.into());
         }
         self.open = None;
-        if let Err(error) = files::record_restore() {
-            let marker_error = match files::clear_backup_date() {
-                Ok(()) => error.message,
-                Err(clear_error) => format!("{}; {}", error.message, clear_error.message),
-            };
-            let recovery_note = recovery.as_ref().map_or_else(String::new, |path| {
-                format!(" The previous vault is saved at {}.", path.display())
-            });
-            return Err(Error::general(format!(
-                "the vault was restored, but {marker_error}{recovery_note}"
-            ))
-            .into());
-        }
+        let warning = files::record_restore().err().map(|_| {
+            if files::clear_backup_date().is_ok() {
+                "The backup status could not be updated; the old backup marker was cleared.".to_owned()
+            } else {
+                "The backup status could not be updated; the old backup marker could not be cleared.".to_owned()
+            }
+        });
         Ok(Reply::Restored {
             secrets: content.secrets.len(),
             kept_old: recovery.is_some(),
             kept_path: recovery,
+            warning,
         })
     }
 

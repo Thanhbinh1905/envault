@@ -145,6 +145,8 @@ pub enum Reply {
         kept_old: bool,
         #[serde(default)]
         kept_path: Option<PathBuf>,
+        #[serde(default)]
+        warning: Option<String>,
     },
     Need(Need),
     Failed(Error),

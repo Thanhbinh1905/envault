@@ -224,12 +224,8 @@ impl Page {
     }
 
     pub async fn load(&self) -> Result<()> {
-        let saved = daemon::last_backup_unix().await?;
-        let restored = daemon::was_restored_from_backup().await?;
-        let stale = daemon::backup_is_old().await?;
-        self.backup_stale.set(stale);
-        let text = match saved {
-            Some(saved) => {
+        let (text, stale) = match daemon::last_backup_unix().await {
+            Ok(Some(saved)) => {
                 let date = glib::DateTime::from_unix_local(saved as i64).map_or_else(|_| "unknown date".to_owned(), |date| date_text(&date));
                 let days = backup_days_ago(saved);
                 let age = match days {
@@ -237,11 +233,16 @@ impl Page {
                     1 => "1 day ago".to_owned(),
                     days => format!("{days} days ago"),
                 };
-                format!("Last backup {date}, {age}")
+                (format!("Last backup {date}, {age}"), daemon::backup_is_old().await.unwrap_or(true))
             }
-            None if restored => "Restored from a backup".to_owned(),
-            None => "No backup yet".to_owned(),
+            Ok(None) => match daemon::was_restored_from_backup().await {
+                Ok(true) => ("Restored from a backup".to_owned(), true),
+                Ok(false) => ("No backup yet".to_owned(), true),
+                Err(_) => ("Backup status unavailable".to_owned(), true),
+            },
+            Err(_) => ("Backup status unavailable".to_owned(), true),
         };
+        self.backup_stale.set(stale);
         self.backup_status.set_label(&text);
         self.backup_status.set_css_classes(&[if stale { "backup-stale" } else { "backup-date" }]);
         self.request(None).await
@@ -553,16 +554,16 @@ fn restore_dialog(app: &Rc<App>, path: std::path::PathBuf, no_vault: bool) {
             }
             .await;
             match result {
-                Ok(Reply::Restored { secrets: _, kept_old, kept_path }) => {
-                    let previous = if kept_old {
-                        kept_path
-                            .and_then(|path| path.file_name().map(|name| name.to_string_lossy().into_owned()))
-                            .map(|_| " A previous vault was kept; choose Restore in Settings.".to_owned())
-                            .unwrap_or_default()
-                    } else {
-                        String::new()
-                    };
-                    let notice = format!("Sign in with the backup's master password.{previous}");
+                Ok(Reply::Restored { secrets: _, kept_old, kept_path, warning }) => {
+                    let previous = kept_path.map_or_else(
+                        || if kept_old { " A previous vault was kept; choose Restore in Settings.".to_owned() } else { String::new() },
+                        |path| {
+                            let name = path.file_name().map_or_else(|| "vault.age.before-restore".to_owned(), |name| name.to_string_lossy().into_owned());
+                            format!(" The previous vault is saved at ~/.local/share/envault/{name}.")
+                        },
+                    );
+                    let warning = warning.map_or_else(String::new, |warning| format!(" Warning: {warning}"));
+                    let notice = format!("Sign in with the backup's master password.{previous}{warning}");
                     dialog.force_close();
                     app.restored_backup(notice);
                 }
