@@ -824,9 +824,14 @@ pub fn check_name(name: &str) -> Result<()> {
     if is_prefix(prefix) && dotenv::is_variable(variable) {
         return Ok(());
     }
-    Err(Error::needs_fix(format!(
-        "{name:?} is not a secret name. Use <prefix>/<NAME>, such as shop/STRIPE_KEY."
-    )))
+    let message = if variable.contains('-') {
+        format!(
+            "{name:?} is not a secret name: hyphens are not allowed after the last slash. Use `acme/API_TOKEN`."
+        )
+    } else {
+        format!("{name:?} is not a secret name. Use <prefix>/<NAME>, such as shop/STRIPE_KEY.")
+    };
+    Err(Error::needs_fix(message))
 }
 
 pub fn check_prefix(prefix: &str) -> Result<()> {
@@ -860,8 +865,10 @@ pub fn check_value(value: &str) -> Result<()> {
 }
 
 fn check_password(password: &str) -> Result<()> {
-    if password.is_empty() {
-        return Err(Error::needs_fix("the master password is empty"));
+    if password.chars().count() < 12 {
+        return Err(Error::needs_fix(
+            "the master password needs at least 12 characters. Try three unrelated words, such as maple-river-copper.",
+        ));
     }
     Ok(())
 }

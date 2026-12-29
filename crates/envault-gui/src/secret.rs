@@ -193,6 +193,10 @@ impl Dialog {
         ));
         if let Some([new, again]) = &self.passwords {
             body.append(&kit::field(&kit::label("New master password", "fl"), new));
+            body.append(&kit::wrapped(
+                "Use at least 12 characters. Try maple-river-copper.",
+                "dim",
+            ));
             body.append(&kit::field(
                 &kit::label("Repeat the new password", "fl"),
                 again,
@@ -498,8 +502,10 @@ impl Dialog {
         mode: Mode,
     ) -> Result<()> {
         let password = kit::text(new);
-        if password.is_empty() {
-            return Err(Error::needs_fix("the master password is empty"));
+        if password.chars().count() < 12 {
+            return Err(Error::needs_fix(
+                "Use at least 12 characters. Try three or more unrelated words.",
+            ));
         }
         if password != kit::text(again) {
             return Err(Error::needs_fix(

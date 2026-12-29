@@ -15,7 +15,7 @@ use envault::{
 };
 use gtk::glib;
 
-use crate::{app::App, kit};
+use crate::{app::App, daemon, kit};
 
 pub struct Page {
     app: Rc<App>,
@@ -26,6 +26,7 @@ pub struct Page {
     approval: Choice<Approval>,
     sign_out: Choice<Option<u32>>,
     auto_lock: Choice<Option<u32>>,
+    warning: gtk::Label,
 }
 
 struct Choice<T> {
@@ -108,6 +109,11 @@ fn labelled<T: Copy>(values: &[T], label: impl Fn(T) -> String) -> Vec<(T, Strin
 
 impl Page {
     pub fn new(app: &Rc<App>) -> Rc<Self> {
+        let warning = kit::wrapped(
+            "The last backup is older than 7 days, or none exists.",
+            "warning",
+        );
+        warning.set_visible(false);
         let sign_out = GUI_SIGN_OUT_MINUTES.map(Some);
         let sign_out = [&sign_out[..], &[None]].concat();
         let page = Rc::new(Self {
@@ -124,6 +130,7 @@ impl Page {
             )),
             sign_out: Choice::new(labelled(&sign_out, sign_out_text)),
             auto_lock: Choice::new(labelled(&[None, Some(15), Some(60)], auto_lock_text)),
+            warning,
         });
         let password = kit::button("Change password", "ghost");
         let this = Rc::clone(app);
@@ -159,6 +166,16 @@ impl Page {
                 page.finish(problem.is_none());
             });
         });
+        let backup = kit::button("Back up", "ghost");
+        let page_ref = Rc::downgrade(&page);
+        backup.connect_clicked(move |_| {
+            if let Some(page) = page_ref.upgrade() {
+                backup_vault(&page);
+            }
+        });
+        let restore = kit::button("Restore", "ghost");
+        let this = Rc::clone(app);
+        restore.connect_clicked(move |_| restore_vault(&this));
         let rows = [
             ("Appearance", appearance.upcast_ref()),
             ("Approval popup", page.popup.list.upcast_ref()),
@@ -169,6 +186,8 @@ impl Page {
             ),
             ("Lock the vault after", page.auto_lock.list.upcast_ref()),
             ("Master password", password.upcast_ref::<gtk::Widget>()),
+            ("Vault backup", backup.upcast_ref::<gtk::Widget>()),
+            ("Restore a backup", restore.upcast_ref::<gtk::Widget>()),
         ];
         for (at, (name, control)) in rows.into_iter().enumerate() {
             let label = kit::label(name, "");
@@ -181,8 +200,12 @@ impl Page {
         }
         page.busy.controls(&page.controls);
         let content = kit::column(
-            0,
-            &[page.busy.widget.upcast_ref(), page.controls.upcast_ref()],
+            12,
+            &[
+                page.warning.upcast_ref(),
+                page.busy.widget.upcast_ref(),
+                page.controls.upcast_ref(),
+            ],
         );
         page.page.set_child(Some(&content));
         page.watch(|page| &page.popup, Setting::Popup);
@@ -219,6 +242,8 @@ impl Page {
     }
 
     pub async fn load(&self) -> Result<()> {
+        let backup_is_old = daemon::backup_is_old().await?;
+        self.warning.set_visible(backup_is_old);
         self.request(None).await
     }
 
@@ -262,6 +287,113 @@ impl Page {
     }
 }
 
+fn backup_vault(page: &Rc<Page>) {
+    let picker = gtk::FileDialog::builder()
+        .title("Back up the vault")
+        .build();
+    let app = Rc::clone(&page.app);
+    let page = Rc::downgrade(page);
+    glib::spawn_future_local(async move {
+        let file = match picker.save_future(Some(&app.window)).await {
+            Ok(file) => file,
+            Err(error) if error.matches(gtk::gio::IOErrorEnum::Cancelled) => return,
+            Err(error) => return app.toast(&error.to_string()),
+        };
+        let Some(path) = file.path() else {
+            return app.toast("Choose a local backup file.");
+        };
+        match daemon::backup(path).await {
+            Ok(()) => {
+                app.toast("Vault backed up.");
+                if let Some(page) = page.upgrade()
+                    && let Err(error) = page.load().await
+                {
+                    app.toast(&kit::sentence(&error.message));
+                }
+            }
+            Err(error) => app.toast(&kit::sentence(&error.message)),
+        }
+    });
+}
+
+fn restore_vault(app: &Rc<App>) {
+    let picker = gtk::FileDialog::builder()
+        .title("Choose a vault backup")
+        .build();
+    let app = Rc::clone(app);
+    glib::spawn_future_local(async move {
+        let file = match picker.open_future(Some(&app.window)).await {
+            Ok(file) => file,
+            Err(error) if error.matches(gtk::gio::IOErrorEnum::Cancelled) => return,
+            Err(error) => return app.toast(&error.to_string()),
+        };
+        let Some(path) = file.path() else {
+            return app.toast("Choose a local backup file.");
+        };
+        let password = kit::password();
+        let problem = kit::problem();
+        let dialog = adw::Dialog::builder().title("Restore a backup").build();
+        let cancel = kit::button("Cancel", "ghost");
+        let restore = kit::button("Restore vault", "primary");
+        let fields = kit::column(
+            12,
+            &[
+                kit::field(&kit::label("Backup master password", "fl"), &password).upcast_ref(),
+                problem.upcast_ref(),
+            ],
+        );
+        let actions = kit::row(
+            8,
+            &[
+                kit::spacer().upcast_ref(),
+                cancel.upcast_ref(),
+                restore.upcast_ref(),
+            ],
+        );
+        let body = kit::column(18, &[fields.upcast_ref(), actions.upcast_ref()]);
+        kit::fill_dialog(&dialog, &body);
+        let closed = dialog.clone();
+        cancel.connect_clicked(move |_| {
+            closed.close();
+        });
+        let (restore_app, restore_dialog, restore_password, restore_problem) = (
+            Rc::clone(&app),
+            dialog.clone(),
+            password.clone(),
+            problem.clone(),
+        );
+        restore.connect_clicked(move |_| {
+            let entered = kit::text(&restore_password);
+            if entered.is_empty() {
+                return kit::show_problem(&problem, "Enter the backup master password.");
+            }
+            let app = Rc::clone(&restore_app);
+            let dialog = restore_dialog.clone();
+            let problem = restore_problem.clone();
+            let path = path.clone();
+            glib::spawn_future_local(async move {
+                match daemon::restore(path, entered).await {
+                    Ok(Reply::Restored { secrets, kept_old }) => {
+                        dialog.force_close();
+                        let previous = if kept_old {
+                            " The previous vault was kept."
+                        } else {
+                            ""
+                        };
+                        app.toast(&format!(
+                            "Restored {secrets} secrets.{previous} The vault is locked."
+                        ));
+                        app.sign_out();
+                    }
+                    Ok(_) => kit::show_problem(&problem, "The restore request failed."),
+                    Err(error) => kit::show_problem(&problem, &kit::sentence(&error.message)),
+                }
+            });
+        });
+        dialog.present(Some(&app.window));
+    });
+}
+
 /// Until this command runs, polkit cannot ask and every request is denied.
 fn show_hint(app: &Rc<App>, hint: &str) {
     let command = hint.lines().last().unwrap_or(hint).trim().to_owned();
@@ -291,6 +423,7 @@ fn change_password(app: &Rc<App>) {
         &[
             kit::field(&kit::label("Current master password", "fl"), &current).upcast_ref(),
             kit::field(&kit::label("New master password", "fl"), &new).upcast_ref(),
+            kit::wrapped("Use at least 12 characters. Try maple-river-copper.", "dim").upcast_ref(),
             kit::field(&kit::label("Repeat the new password", "fl"), &again).upcast_ref(),
             problem.upcast_ref(),
         ],
@@ -333,9 +466,12 @@ fn change_password(app: &Rc<App>) {
             return kit::show_problem(&problem, "Enter the current master password.");
         }
         let password = kit::text(&new);
-        if password.is_empty() {
+        if password.chars().count() < 12 {
             new.grab_focus();
-            return kit::show_problem(&problem, "The new master password is empty.");
+            return kit::show_problem(
+                &problem,
+                "Use at least 12 characters. Try maple-river-copper.",
+            );
         }
         if password != kit::text(&again) {
             return kit::show_problem(&problem, "The passwords differ. Nothing was changed.");

@@ -1,12 +1,12 @@
 //! Requests to the daemon, away from the thread that draws.
 
-use std::process::Command;
+use std::{path::PathBuf, process::Command};
 
 use envault::{
     client,
     error::{Error, Result},
     files, install,
-    ipc::{Reply, Request, State},
+    ipc::{Reply, Request, Secret, State},
     popup,
 };
 use gtk::gio;
@@ -22,6 +22,27 @@ pub async fn send(request: Request) -> Result<Reply> {
     blocking(move || client::request(&request)).await
 }
 
+pub async fn backup(path: PathBuf) -> Result<()> {
+    blocking(move || {
+        let (reply, sealed) = client::request_with_file(&Request::Backup, &[])?;
+        if !matches!(reply, Reply::Done) {
+            return Err(Error::version_mismatch());
+        }
+        files::replace(&path, &sealed).map_err(|error| Error::file("write", &path, error))?;
+        files::record_backup()
+    })
+    .await
+}
+
+pub async fn restore(path: PathBuf, password: Secret) -> Result<Reply> {
+    blocking(move || {
+        let sealed = files::read(&path).map_err(|error| Error::file("read", &path, error))?;
+        let (reply, _) = client::request_with_file(&Request::Restore { password }, &sealed)?;
+        Ok(reply)
+    })
+    .await
+}
+
 /// Does not restart the auto-lock time, unlike the requests that use the open vault.
 pub async fn status() -> Result<State> {
     blocking(|| {
@@ -35,6 +56,10 @@ pub async fn status() -> Result<State> {
         }
     })
     .await
+}
+
+pub async fn backup_is_old() -> Result<bool> {
+    blocking(files::backup_is_old).await
 }
 
 pub async fn is_installed() -> Result<bool> {

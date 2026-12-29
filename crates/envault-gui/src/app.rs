@@ -34,6 +34,7 @@ pub struct App {
     toasts: adw::ToastOverlay,
     password: RefCell<Option<Secret>>,
     last_use: Cell<Duration>,
+    clipboard_generation: Cell<u64>,
     main: RefCell<Option<Rc<Main>>>,
     close_after_settings: Cell<bool>,
     pub dialog: RefCell<Option<Rc<Dialog>>>,
@@ -64,6 +65,7 @@ impl App {
             toasts,
             password: RefCell::default(),
             last_use: Cell::new(now()),
+            clipboard_generation: Cell::default(),
             main: RefCell::default(),
             close_after_settings: Cell::default(),
             dialog: RefCell::default(),
@@ -406,9 +408,30 @@ impl App {
         self.toasts.add_toast(toast.timeout(3).build());
     }
 
-    pub fn copy(&self, value: &Secret, name: &str) {
-        self.window.clipboard().set_text(value);
-        self.toast(&format!("Copied the value of {name}"));
+    pub fn copy(self: &Rc<Self>, value: &Secret, name: &str) {
+        let clipboard = self.window.clipboard();
+        clipboard.set_text(value);
+        let copied = value.clone();
+        let generation = self.clipboard_generation.get().wrapping_add(1);
+        self.clipboard_generation.set(generation);
+        let this = Rc::downgrade(self);
+        glib::timeout_add_seconds_local_once(30, move || {
+            let this = this.clone();
+            let clipboard = clipboard.clone();
+            let copied = copied.clone();
+            glib::spawn_future_local(async move {
+                let current = clipboard.read_text_future().await.ok().flatten();
+                if this.upgrade().is_some_and(|this| {
+                    this.clipboard_generation.get() == generation
+                        && current.as_deref() == Some(copied.as_str())
+                }) {
+                    clipboard.set_text("");
+                }
+            });
+        });
+        self.toast(&format!(
+            "Copied the value of {name}. It clears after 30 seconds."
+        ));
     }
 
     pub fn copy_name(&self, name: &str) {

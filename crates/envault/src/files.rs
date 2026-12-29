@@ -41,6 +41,35 @@ pub fn vault_path() -> Result<PathBuf> {
     Ok(home()?.join(DATA_DIR).join("vault.age"))
 }
 
+pub fn backup_is_old() -> Result<bool> {
+    let vault = vault_path()?;
+    if !vault.try_exists()? {
+        return Ok(false);
+    }
+    let marker = home()?.join(DATA_DIR).join("last-backup");
+    let saved = match fs::read_to_string(marker) {
+        Ok(value) => value.trim().parse::<u64>().ok(),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+        Err(error) => return Err(Error::general(format!("cannot read backup date: {error}"))),
+    };
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_err(|error| Error::general(format!("cannot read system time: {error}")))?
+        .as_secs();
+    Ok(saved.is_none_or(|saved| now.saturating_sub(saved) > 7 * 24 * 60 * 60))
+}
+
+pub fn record_backup() -> Result<()> {
+    let path = home()?.join(DATA_DIR).join("last-backup");
+    create_private_dir(path.parent().expect("backup marker has a parent"))?;
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_err(|error| Error::general(format!("cannot read system time: {error}")))?
+        .as_secs();
+    replace(&path, format!("{now}\n").as_bytes())
+        .map_err(|error| Error::file("write", &path, error))
+}
+
 /// Ignores `HOME` and `XDG_RUNTIME_DIR`, which sandboxes replace.
 pub fn socket_path() -> Result<PathBuf> {
     if let Some(path) = env::var_os("ENVAULT_SOCKET").map(PathBuf::from) {

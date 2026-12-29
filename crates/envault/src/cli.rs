@@ -446,7 +446,15 @@ fn list() -> Result<()> {
 
 fn status() -> Result<()> {
     let (daemon, vault) = state()?;
-    print(&format!("daemon: {daemon}\nvault: {}\n", vault.name()))
+    let warning = if files::backup_is_old()? {
+        "warning: last backup is older than 7 days, or none exists\n"
+    } else {
+        ""
+    };
+    print(&format!(
+        "daemon: {daemon}\nvault: {}\n{warning}",
+        vault.name()
+    ))
 }
 
 pub const RUNNING: &str = "running";
@@ -561,6 +569,7 @@ fn parse_setting(key: Key, value: &str) -> Result<Setting> {
 fn backup(file: PathBuf) -> Result<()> {
     let (_, sealed) = client::request_with_file(&Request::Backup, &[])?;
     files::create_new(&file, &sealed).map_err(|error| Error::file("create", &file, error))?;
+    files::record_backup()?;
     print(&format!(
         "Backed up the vault to {}. Your current master password opens it.\n",
         file.display()
@@ -639,9 +648,11 @@ impl Prompt {
     }
 
     fn ask_new(&self) -> Result<Secret> {
-        let password = self.ask("New master password")?;
-        if password.is_empty() {
-            return Err(Error::needs_fix("the master password is empty"));
+        let password = self.ask("New master password (12+ characters; try maple-river-copper)")?;
+        if password.chars().count() < 12 {
+            return Err(Error::needs_fix(
+                "the master password needs at least 12 characters. Try three unrelated words, such as maple-river-copper.",
+            ));
         }
         if password != self.ask("Repeat the new password")? {
             return Err(Error::needs_fix(
