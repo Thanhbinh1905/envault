@@ -84,7 +84,8 @@ pub async fn recovery_copies() -> Result<Vec<PathBuf>> {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
             Err(error) => return Err(Error::file("read", folder, error)),
         };
-        let mut copies = Vec::new();
+        let undated = files::sibling(&vault, ".before-restore");
+        let mut copies = if undated.is_file() { vec![undated] } else { Vec::new() };
         for entry in entries {
             let entry = entry.map_err(|error| Error::file("read", folder, error))?;
             let name = entry.file_name();
