@@ -15,7 +15,10 @@ use envault::{
 };
 use gtk::{gio, glib};
 
-use crate::{app::App, daemon, kit};
+use crate::{
+    app::{App, RestoreNotice},
+    daemon, kit,
+};
 
 pub struct Page {
     app: Rc<App>,
@@ -350,6 +353,11 @@ fn backup_failed(app: &Rc<App>, path: std::path::PathBuf, error: daemon::BackupE
         ),
     };
     let alert = kit::alert(heading, &body, action);
+    if action == "Close" {
+        alert.remove_response("cancel");
+        alert.set_close_response("ok");
+        alert.set_default_response(Some("ok"));
+    }
     if action == "Try again" {
         let retry_app = Rc::clone(app);
         alert.connect_response(Some("ok"), move |_, _| backup_vault(&retry_app));
@@ -555,17 +563,12 @@ fn restore_dialog(app: &Rc<App>, path: std::path::PathBuf, no_vault: bool) {
             .await;
             match result {
                 Ok(Reply::Restored { secrets: _, kept_old, kept_path, warning }) => {
-                    let previous = kept_path.map_or_else(
-                        || if kept_old { " A previous vault was kept; choose Restore in Settings.".to_owned() } else { String::new() },
-                        |path| {
-                            let name = path.file_name().map_or_else(|| "vault.age.before-restore".to_owned(), |name| name.to_string_lossy().into_owned());
-                            format!(" The previous vault is saved at ~/.local/share/envault/{name}.")
-                        },
-                    );
-                    let warning = warning.map_or_else(String::new, |warning| format!(" Warning: {warning}"));
-                    let notice = format!("Sign in with the backup's master password.{previous}{warning}");
+                    let previous =
+                        if kept_path.is_some() || kept_old { " Your previous vault was kept. To go back, choose Restore a backup." } else { "" };
+                    let notice = format!("Sign in with the backup's master password.{previous}");
+                    let warning = warning.map(|_| "Warning: the backup date in Settings may be wrong. Make a new backup.".to_owned());
                     dialog.force_close();
-                    app.restored_backup(notice);
+                    app.restored_backup(RestoreNotice { text: notice, warning });
                 }
                 Ok(_) => {
                     running.set(false);

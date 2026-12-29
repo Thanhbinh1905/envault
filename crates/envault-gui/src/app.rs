@@ -29,6 +29,12 @@ use crate::{
 
 const TICK: Duration = Duration::from_secs(2);
 
+#[derive(Clone)]
+pub struct RestoreNotice {
+    pub text: String,
+    pub warning: Option<String>,
+}
+
 pub struct App {
     pub window: adw::ApplicationWindow,
     toasts: adw::ToastOverlay,
@@ -43,7 +49,7 @@ pub struct App {
     kept: RefCell<Option<Edit>>,
     /// Says on the sign-in screen why the User must sign in again.
     heading: RefCell<Option<gtk::Label>>,
-    restore_notice: RefCell<Option<String>>,
+    restore_notice: RefCell<Option<RestoreNotice>>,
     /// The prefixes that the User closed in the tree.
     pub closed: RefCell<BTreeSet<String>>,
     has_tray: Arc<AtomicBool>,
@@ -388,7 +394,7 @@ impl App {
         }
     }
 
-    pub fn restored_backup(self: &Rc<Self>, notice: String) {
+    pub fn restored_backup(self: &Rc<Self>, notice: RestoreNotice) {
         self.kept.take();
         self.password.take();
         self.main.take();
@@ -401,7 +407,7 @@ impl App {
         self.window.present();
     }
 
-    pub fn restore_notice(&self) -> Option<String> {
+    pub fn restore_notice(&self) -> Option<RestoreNotice> {
         self.restore_notice.borrow().clone()
     }
 

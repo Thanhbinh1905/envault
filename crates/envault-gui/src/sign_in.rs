@@ -31,7 +31,10 @@ pub fn password(app: &Rc<App>, heading: Option<&gtk::Label>, kept: Option<&Edit>
     if let Some(heading) = heading {
         let texts = kit::column(4, &[heading.upcast_ref()]);
         if let Some(notice) = app.restore_notice() {
-            texts.append(&centered(&notice, "dim"));
+            texts.append(&centered(&notice.text, "dim"));
+            if let Some(warning) = notice.warning {
+                texts.append(&centered(&warning, "errt"));
+            }
         }
         if let Some(edit) = kept {
             let text = format!("Your unsaved edit to {} is kept in this window.", edit.title());
