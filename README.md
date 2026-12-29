@@ -20,15 +20,35 @@ envault prevents accidents. It does not stop a hostile program that runs as your
 
 ## Install
 
-You need an x86_64 Linux desktop with systemd. On Ubuntu:
+You need an x86_64 Linux desktop with systemd. On Ubuntu 24.04 or newer, install the `.deb` package for the core program and app. The app needs GTK 4.14 and libadwaita 1.5, included in Ubuntu 24.04:
+
+Download `envault.deb` from the [latest release](https://github.com/Thanhbinh1905/envault/releases/latest), then install it:
 
 ```sh
-sudo apt install curl zenity pinentry-gnome3
+sudo apt install ./envault.deb
+```
+
+To install on another supported Linux desktop, use the script. It requires `curl`. On Ubuntu, install `curl` first:
+
+```sh
+sudo apt install curl
 curl -fsSL https://raw.githubusercontent.com/Thanhbinh1905/envault/main/install.sh | sh
 export PATH="$HOME/.local/bin:$PATH"
 ```
 
-To update, run the `curl` line again. The reference lists [what the installer changes](docs/reference.md#what-the-installer-does).
+The script installs the app by default. To install or update without the app, run:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/Thanhbinh1905/envault/main/install.sh | sh -s -- --headless
+```
+
+To remove a script install and keep the vault, run:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/Thanhbinh1905/envault/main/install.sh | sh -s -- --remove
+```
+
+To update an app install, run the default `curl` command above again. After removal, sign in through the app or run `envault import`, `envault set`, or `envault restore` to set up the daemon again. See [what the installer changes](docs/reference.md#what-the-installer-does).
 
 ## First run
 
@@ -59,12 +79,9 @@ To change it, run `envault mode envault-demo/DEMO_KEY once`. In every mode, `run
 
 ## App
 
-The app shows your secrets in a window and adds a tray icon. It needs GTK 4.14 and libadwaita 1.5, which Ubuntu 24.04 has:
+The app shows your secrets in a window and adds a tray icon. It needs GTK 4.14 and libadwaita 1.5, which Ubuntu 24.04 has.
 
-```sh
-sudo apt install libgtk-4-1 libadwaita-1-0
-curl -fsSL https://raw.githubusercontent.com/Thanhbinh1905/envault/main/install.sh | sh -s -- --gui
-```
+The `.deb` installs the app and adds envault to your applications menu. For a script install, the app is included by default.
 
 Open envault from your applications menu, or run `envault-gui`.
 
@@ -74,7 +91,18 @@ Open envault from your applications menu, or run `envault-gui`.
 
 ## Agents
 
-Agents use `envault axi run`, which follows the same ask modes. If you use Claude Code or Codex, the installer adds a [skill](skills/envault/SKILL.md) that teaches them this.
+Agents use `envault axi run`, which follows the same ask modes. The script installer adds a [skill](skills/envault/SKILL.md) for Claude Code and Codex. The `.deb` installs the skill at `/usr/share/envault/SKILL.md` without writing to a home folder. To add it for the current user:
+
+```sh
+if [ -d "$HOME/.claude" ]; then
+  mkdir -p "$HOME/.claude/skills/envault"
+  cp /usr/share/envault/SKILL.md "$HOME/.claude/skills/envault/SKILL.md"
+fi
+if [ -d "$HOME/.agents" ] || [ -d "$HOME/.codex" ]; then
+  mkdir -p "$HOME/.agents/skills/envault"
+  cp /usr/share/envault/SKILL.md "$HOME/.agents/skills/envault/SKILL.md"
+fi
+```
 
 Instead of the skill, you can use a session hook. It tells Claude Code, Codex and OpenCode the secret names of the folder when a session starts:
 

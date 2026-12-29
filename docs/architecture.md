@@ -132,10 +132,10 @@ scripts/package.sh
 ENVAULT_RELEASE_BASE="file://$PWD/dist" ./install.sh
 ```
 
-The app also needs `libgtk-4-dev` and `libadwaita-1-dev`. Run `scripts/package.sh envault-gui` too, and add `--gui` to the last line.
+The app also needs `libgtk-4-dev` and `libadwaita-1-dev`. The default `scripts/package.sh` command also needs `jq` and `dpkg-deb` to build the `.deb`. To build only the archives on a host without those tools, run `scripts/package.sh envault` and `scripts/package.sh envault-gui`.
 
 ## Releases
 
-`scripts/package.sh` builds the archive with the program and the agent skill, and its checksum. `scripts/package.sh envault-gui` does the same for the app, its icon and its menu entry. CI runs both for each pull request and installs the results into an empty home folder. The release workflow runs them for a `v*` tag and publishes the files. `install.sh` downloads them from the public release URL.
+`scripts/package.sh` builds the core and app archives, their checksums, and `dist/envault.deb`. The `.deb` installs both programs, the app icon and menu entry, the script used to remove an older script install, and the agent skill under `/usr/share/envault`. CI installs it in a clean Ubuntu 24.04 container and checks script installs. `install.sh` installs the app by default, or only the core with `--headless`; `--remove` removes the script-installed files without touching the vault.
 
 To publish a release, set `version` in `Cargo.toml` and merge it. When CI on `main` has passed, push the tag `v<version>` for that commit. The [release workflow](../.github/workflows/release.yml) builds the archives and publishes them.

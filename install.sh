@@ -8,12 +8,13 @@ id=io.github.thanhbinh1905.envault
 
 usage() {
   cat <<'USAGE'
-Install or update envault for the current user.
+Install, update or remove envault for the current user.
 
-Usage: install.sh [--gui] [--help]
+Usage: install.sh [--gui | --headless | --remove | --help]
 
-  --gui  Also install the app: window, tray icon and approval popup. It needs
-         GTK 4.14 and libadwaita 1.5. Later updates include it without this option.
+  --gui       Install the app. This is the default.
+  --headless  Install only the core program, without the app.
+  --remove    Remove this script install and keep the vault.
 
 Environment:
   ENVAULT_VERSION       A release such as v0.3.0. Default: the latest
@@ -23,6 +24,9 @@ USAGE
 
 fail() {
   echo "envault installer: $*" >&2
+  case ${archive:-} in
+    envault-gui-*) echo 'Use --headless to install only the core.' >&2 ;;
+  esac
   exit 1
 }
 
@@ -47,18 +51,14 @@ fetch() {
   archive=$1-x86_64-linux.tar.gz
   download
   (cd "$temp" && sha256sum --check --status "$archive.sha256") || fail 'the download is damaged'
-  tar -xzf "$temp/$archive" -C "$temp"
+  tar -xzf "$temp/$archive" -C "$temp" || fail 'cannot unpack the download'
 }
 
 fetch_gui() {
   fetch envault-gui
   "$temp/envault-gui" --version >/dev/null 2>"$temp/error" && return
   cat "$temp/error" >&2
-  how='install GTK 4.14 and libadwaita 1.5 or newer versions'
-  if command -v apt-get >/dev/null 2>&1; then
-    how='run: sudo apt install libgtk-4-1 libadwaita-1-0'
-  fi
-  fail "the app does not run on this system. Nothing was changed. First $how"
+  return 1
 }
 
 # Replaces the file $2 in one step, also while it runs.
@@ -95,6 +95,22 @@ install_skill() {
   echo "Installed the agent skill in $1/envault"
 }
 
+remove_install() {
+  systemctl --user stop envault.service >/dev/null 2>&1 || true
+  systemctl --user disable --now envault.socket >/dev/null 2>&1 || true
+  rm -f "$HOME/.config/systemd/user/envault.service" \
+    "$HOME/.config/systemd/user/envault.socket" \
+    "$HOME/.config/systemd/user/sockets.target.wants/envault.socket" \
+    "$HOME/.local/bin/envault" "$HOME/.local/bin/envault-gui" \
+    "$HOME/.local/share/applications/$id.desktop" \
+    "$HOME/.local/share/icons/hicolor/256x256/apps/$id.png" \
+    "$HOME/.config/autostart/$id.desktop" \
+    "$HOME/.claude/skills/envault/SKILL.md" \
+    "$HOME/.agents/skills/envault/SKILL.md"
+  systemctl --user daemon-reload >/dev/null 2>&1 || true
+  echo 'Removed the script install. The vault was kept.'
+}
+
 check_dialogs() {
   missing=
   command -v zenity >/dev/null 2>&1 || missing='zenity'
@@ -115,7 +131,8 @@ check_dialogs() {
 
 main() {
   case ${1:-} in
-    '' | --gui) ;;
+    '' | --gui | --headless) ;;
+    --remove) remove_install && exit ;;
     --help) usage && exit ;;
     *) usage >&2 && exit 2 ;;
   esac
@@ -128,8 +145,20 @@ main() {
   gui=$HOME/.local/bin/envault-gui
   had_gui=
   if [ -e "$gui" ]; then had_gui=yes; fi
+  install_app=
   fetch envault
-  if [ -n "$had_gui$*" ]; then fetch_gui; fi
+  if [ "${1:-}" != --headless ]; then
+    if fetch_gui; then
+      archive=
+      install_app=yes
+    elif [ -n "$had_gui" ] || [ "${1:-}" = --gui ]; then
+      archive=
+      fail 'the app could not run. Use --headless to install only the core.'
+    else
+      archive=
+      echo 'The app cannot run here, so only the core will be installed. Use --headless to choose this on later installs.'
+    fi
+  fi
   installed=$("$temp/envault" --version) || fail 'the program does not run on this system'
 
   program=$HOME/.local/bin/envault
@@ -148,7 +177,13 @@ main() {
     echo 'systemd did not start the socket. The first `envault import` in a desktop session does it.'
   fi
 
-  if [ -n "$had_gui$*" ]; then install_gui; fi
+  if [ -z "$install_app" ]; then
+    rm -f "$gui" "$HOME/.local/share/applications/$id.desktop" \
+      "$HOME/.local/share/icons/hicolor/256x256/apps/$id.png" \
+      "$HOME/.config/autostart/$id.desktop"
+  else
+    install_gui
+  fi
   if [ -d "$HOME/.claude" ]; then install_skill "$HOME/.claude/skills"; fi
   if [ -d "$HOME/.agents" ] || [ -d "$HOME/.codex" ]; then install_skill "$HOME/.agents/skills"; fi
 

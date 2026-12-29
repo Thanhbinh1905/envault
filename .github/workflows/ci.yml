@@ -73,19 +73,71 @@ jobs:
           lines=$(find crates/envault-gui/src -name '*.rs' -exec cat {} + | grep -c '[^[:space:]]')
           echo "$lines lines, ceiling 3100"
           test "$lines" -le 3100
-      - run: scripts/package.sh && scripts/package.sh envault-gui
+      - run: scripts/package.sh
+      - name: install the .deb in clean Ubuntu 24.04
+        run: |
+          docker run --rm -v "$PWD/dist:/dist:ro" ubuntu:24.04 sh -ec '
+            apt-get update -qq
+            mkdir -p /home/example/.local/bin /home/example/.local/share/envault
+            : > /home/example/.local/bin/envault
+            : > /home/example/.local/share/envault/vault.age
+            apt-get install -y --no-install-recommends /dist/envault.deb >/tmp/install.log 2>&1 || { cat /tmp/install.log; exit 1; }
+            grep -F "As the account that installed it, run sh /usr/share/envault/install.sh --remove so the packaged commands can take precedence." /tmp/install.log
+            grep -F "Then sign in through the app, or run envault import, envault set, or envault restore to set up the daemon again." /tmp/install.log
+            test -f /usr/share/envault/SKILL.md
+            envault --version
+            envault-gui --version
+            HOME=/home/example sh /usr/share/envault/install.sh --remove
+            test ! -e /home/example/.local/bin/envault
+            test -f /home/example/.local/share/envault/vault.age
+          '
       - name: install both packages into an empty home
         run: |
           export HOME="$RUNNER_TEMP/home"
           mkdir -p "$HOME"
-          ENVAULT_RELEASE_BASE="file://$PWD/dist" sh -s -- --gui < install.sh
+          ENVAULT_RELEASE_BASE="file://$PWD/dist" sh < install.sh
           "$HOME/.local/bin/envault-gui" --version
           desktop-file-validate "$HOME/.local/share/applications/io.github.thanhbinh1905.envault.desktop"
+      - name: headless script install and removal keep the vault
+        run: |
+          export HOME="$RUNNER_TEMP/headless"
+          mkdir -p "$HOME"
+          ENVAULT_RELEASE_BASE="file://$PWD/dist" sh -s -- --headless < install.sh
+          test ! -e "$HOME/.local/bin/envault-gui"
+          mkdir -p "$HOME/.local/share/envault"
+          : > "$HOME/.local/share/envault/vault.age"
+          sh -s -- --remove < install.sh
+          test ! -e "$HOME/.local/bin/envault"
+          test -f "$HOME/.local/share/envault/vault.age"
+      - name: a broken app archive fails with a headless hint
+        run: |
+          printf 'not an archive' > dist/envault-gui-x86_64-linux.tar.gz
+          (cd dist && sha256sum envault-gui-x86_64-linux.tar.gz > envault-gui-x86_64-linux.tar.gz.sha256)
+          mkdir -p "$RUNNER_TEMP/broken-archive"
+          if HOME="$RUNNER_TEMP/broken-archive" ENVAULT_RELEASE_BASE="file://$PWD/dist" sh < install.sh > "$RUNNER_TEMP/broken-archive.log" 2>&1; then exit 1; fi
+          grep -F 'cannot unpack the download' "$RUNNER_TEMP/broken-archive.log"
+          grep -F 'Use --headless to install only the core.' "$RUNNER_TEMP/broken-archive.log"
+          test ! -e "$RUNNER_TEMP/broken-archive/.local/bin/envault"
+      - name: default install falls back when the app cannot run
+        run: |
+          fake="$RUNNER_TEMP/fake-gui"
+          mkdir -p "$fake" "$RUNNER_TEMP/fallback"
+          printf '%s\n' '#!/bin/sh' 'exit 1' > "$fake/envault-gui"
+          chmod 0755 "$fake/envault-gui"
+          cp crates/envault-gui/data/io.github.thanhbinh1905.envault.desktop "$fake/"
+          cp crates/envault-gui/data/io.github.thanhbinh1905.envault.png "$fake/"
+          tar -czf dist/envault-gui-x86_64-linux.tar.gz -C "$fake" envault-gui io.github.thanhbinh1905.envault.desktop io.github.thanhbinh1905.envault.png
+          (cd dist && sha256sum envault-gui-x86_64-linux.tar.gz > envault-gui-x86_64-linux.tar.gz.sha256)
+          HOME="$RUNNER_TEMP/fallback" ENVAULT_RELEASE_BASE="file://$PWD/dist" sh < install.sh > "$RUNNER_TEMP/fallback.log" 2>&1
+          grep -F 'Use --headless to choose this on later installs.' "$RUNNER_TEMP/fallback.log"
+          test -x "$RUNNER_TEMP/fallback/.local/bin/envault"
+          test ! -e "$RUNNER_TEMP/fallback/.local/bin/envault-gui"
   installer:
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
+      - run: sudo apt-get update && sudo apt-get install --yes libgtk-4-dev libadwaita-1-dev
       - run: shellcheck install.sh scripts/package.sh scripts/skill.sh
       - run: scripts/package.sh
       - name: install the built release into an empty home
@@ -95,4 +147,4 @@ jobs:
           ENVAULT_RELEASE_BASE="file://$PWD/dist" sh < install.sh
           "$HOME/.local/bin/envault" --version
           test -f "$HOME/.claude/skills/envault/SKILL.md"
-          test ! -e "$HOME/.local/bin/envault-gui"
+          "$HOME/.local/bin/envault-gui" --version

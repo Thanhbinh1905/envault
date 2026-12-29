@@ -172,8 +172,10 @@ The socket is `envault.sock` in the same folder. `ENVAULT_SOCKET` overrides its 
 
 - It downloads the latest release, checks its SHA-256 checksum and installs `~/.local/bin/envault`. An update restarts the daemon, which locks the vault.
 - It writes two systemd user units and starts the socket. systemd starts the daemon when a command connects. Outside a desktop session this can fail; then the first `envault import`, `envault set` or `envault restore` does it.
-- It installs the [agent skill](../skills/envault/SKILL.md), which teaches an agent the [`envault axi` commands](#commands-for-agents). The skill goes to `~/.claude/skills` if `~/.claude` exists, and to `~/.agents/skills` if `~/.agents` or `~/.codex` exists.
-- With `--gui` it also installs `~/.local/bin/envault-gui`, a menu entry with its icon, and an autostart entry in `~/.config/autostart` for the tray icon. Later updates include the app without `--gui`. They do not bring back an autostart entry that you deleted.
+- The script installer places the [agent skill](../skills/envault/SKILL.md) in `~/.claude/skills` if `~/.claude` exists. It uses `~/.agents/skills` if `~/.agents` or `~/.codex` exists. The skill teaches agents the [`envault axi` commands](#commands-for-agents).
+- The `.deb` places the skill at `/usr/share/envault/SKILL.md` and does not write to home folders.
+- By default, the script installs `~/.local/bin/envault-gui`, a menu entry with its icon, and an autostart entry in `~/.config/autostart` for the tray icon. Use `--headless` to skip the app. This also removes a script-installed app. If the app cannot run and none was installed before, the installer installs only the core and prints a notice. If an app already exists, or you pass `--gui`, an app failure stops the install.
+- Use `--remove` to remove a script install, including its systemd units and skill files, without deleting the vault. After removal, sign in through the app or run `envault import`, `envault set`, or `envault restore` to set up the daemon again. Updates do not bring back an autostart entry that you deleted.
 - It names the packages that you still need for the dialogs.
 
 Without `zenity`, answer requests with `envault approve` in a terminal. Without a graphical `pinentry`, run `envault unlock` in a terminal before `envault run`. The polkit policy is optional; [Approval](#approval) says when you need it.
