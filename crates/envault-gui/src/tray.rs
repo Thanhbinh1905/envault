@@ -23,10 +23,7 @@ pub struct Tray {
 /// Returns whether the desktop shows the icon, now and later.
 pub fn start() -> Arc<AtomicBool> {
     let is_shown = Arc::new(AtomicBool::new(true));
-    let tray = Tray {
-        icon: icon().into_iter().collect(),
-        is_shown: Arc::clone(&is_shown),
-    };
+    let tray = Tray { icon: icon().into_iter().collect(), is_shown: Arc::clone(&is_shown) };
     match tray.assume_sni_available(true).spawn() {
         // The icon stays until the process ends.
         Ok(handle) => std::mem::forget(handle),
@@ -43,11 +40,7 @@ fn icon() -> Option<ksni::Icon> {
     let mut downloader = gdk::TextureDownloader::new(&texture);
     downloader.set_format(gdk::MemoryFormat::A8r8g8b8);
     let (bytes, _) = downloader.download_bytes();
-    Some(ksni::Icon {
-        width: texture.width(),
-        height: texture.height(),
-        data: bytes.to_vec(),
-    })
+    Some(ksni::Icon { width: texture.width(), height: texture.height(), data: bytes.to_vec() })
 }
 
 fn act(action: &'static str) {
@@ -59,12 +52,7 @@ fn act(action: &'static str) {
 }
 
 fn item(label: &str, action: &'static str) -> MenuItem<Tray> {
-    StandardItem {
-        label: label.into(),
-        activate: Box::new(move |_| act(action)),
-        ..Default::default()
-    }
-    .into()
+    StandardItem { label: label.into(), activate: Box::new(move |_| act(action)), ..Default::default() }.into()
 }
 
 impl ksni::Tray for Tray {
@@ -85,12 +73,7 @@ impl ksni::Tray for Tray {
     }
 
     fn menu(&self) -> Vec<MenuItem<Self>> {
-        vec![
-            item("Open envault", "open"),
-            item("Lock the vault", "lock"),
-            MenuItem::Separator,
-            item("Quit", "quit"),
-        ]
+        vec![item("Open envault", "open"), item("Lock the vault", "lock"), MenuItem::Separator, item("Quit", "quit")]
     }
 
     fn watcher_online(&self) {

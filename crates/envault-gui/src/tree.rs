@@ -41,9 +41,7 @@ pub fn build(secrets: &[(String, Mode)]) -> Vec<Rc<Node>> {
         level.secrets.insert(rest.to_owned(), *mode);
     }
     let mut nodes = nodes(root, "");
-    if let Some(at) = nodes.iter().position(|node| {
-        node.path.split('/').next() == Some(DEFAULT_PREFIX) && node.path.contains('/')
-    }) {
+    if let Some(at) = nodes.iter().position(|node| node.path.split('/').next() == Some(DEFAULT_PREFIX) && node.path.contains('/')) {
         nodes[..=at].rotate_right(1);
     }
     nodes
@@ -63,14 +61,7 @@ fn nodes(level: Level, path: &str) -> Vec<Rc<Node>> {
         let path = format!("{path}{name}");
         let nodes_below = self::nodes(level, &path);
         let count = nodes_below.iter().map(|node| node.count()).sum();
-        nodes.push(Rc::new(Node {
-            name,
-            path,
-            kind: Kind::Prefix {
-                nodes: nodes_below,
-                count,
-            },
-        }));
+        nodes.push(Rc::new(Node { name, path, kind: Kind::Prefix { nodes: nodes_below, count } }));
     }
     nodes.extend(level.secrets.into_iter().map(|(name, mode)| {
         let path = format!("{path}{name}");
@@ -83,9 +74,7 @@ fn nodes(level: Level, path: &str) -> Vec<Rc<Node>> {
 /// The secrets whose full name contains `wanted`, without prefixes.
 pub fn find(secrets: &[(String, Mode)], wanted: &str) -> Vec<Rc<Node>> {
     let wanted = wanted.to_lowercase();
-    let found = secrets
-        .iter()
-        .filter(|(path, _)| path.to_lowercase().contains(&wanted));
+    let found = secrets.iter().filter(|(path, _)| path.to_lowercase().contains(&wanted));
     found
         .map(|(path, mode)| {
             let name = envault::vault::split_name(path).1.to_owned();
@@ -119,26 +108,13 @@ mod tests {
             };
             format!("{}{}{below}\n", " ".repeat(depth), node.name)
         };
-        nodes
-            .iter()
-            .map(line)
-            .collect::<String>()
-            .replace("\n\n", "\n")
+        nodes.iter().map(line).collect::<String>().replace("\n\n", "\n")
     }
 
     #[test]
     fn puts_default_first_and_joins_lonely_prefixes() {
-        let names = [
-            "acme/DSN",
-            "acme/prod/COOKIE",
-            "acme/prod/TOKEN",
-            "default/ONE",
-            "media/r2/eu/KEY",
-        ];
+        let names = ["acme/DSN", "acme/prod/COOKIE", "acme/prod/TOKEN", "default/ONE", "media/r2/eu/KEY"];
         let secrets = names.map(|name| (name.to_owned(), Mode::Always));
-        assert_eq!(
-            outline(&build(&secrets), 0),
-            "default/ 1\n ONE\nacme/ 3\n prod/ 2\n  COOKIE\n  TOKEN\n DSN\nmedia/r2/eu/ 1\n KEY\n"
-        );
+        assert_eq!(outline(&build(&secrets), 0), "default/ 1\n ONE\nacme/ 3\n prod/ 2\n  COOKIE\n  TOKEN\n DSN\nmedia/r2/eu/ 1\n KEY\n");
     }
 }

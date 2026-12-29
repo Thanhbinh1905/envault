@@ -9,6 +9,7 @@ use crate::{
     app::App,
     daemon, kit,
     secret::{Dialog, Edit},
+    settings,
 };
 
 const LOGO: i32 = 64;
@@ -23,20 +24,27 @@ pub fn password(app: &Rc<App>, heading: Option<&gtk::Label>, kept: Option<&Edit>
     let button = kit::button(action, "primary");
     let field = kit::field(&kit::label("Master password", "fl"), &entry);
     field.append(&problem);
+    let restore = kit::button("Restore a backup", "ghost");
+    let this = Rc::clone(app);
+    restore.connect_clicked(move |_| settings::restore_vault(&this));
     let form = kit::column(16, &[kit::logo(LOGO).upcast_ref()]);
     if let Some(heading) = heading {
         let texts = kit::column(4, &[heading.upcast_ref()]);
+        if let Some(notice) = app.restore_notice() {
+            texts.append(&centered(&notice.text, "dim"));
+            if let Some(warning) = notice.warning {
+                texts.append(&centered(&warning, "errt"));
+            }
+        }
         if let Some(edit) = kept {
-            let text = format!(
-                "Your unsaved edit to {} is kept in this window.",
-                edit.title()
-            );
+            let text = format!("Your unsaved edit to {} is kept in this window.", edit.title());
             texts.append(&centered(&text, "dim"));
         }
         form.append(&texts);
     }
     form.append(&field);
     form.append(&button);
+    form.append(&restore);
     if kept.is_some() {
         let discard = kit::button("Discard the edit", "link");
         let app = Rc::clone(app);
@@ -78,15 +86,11 @@ pub fn no_vault(app: &Rc<App>) -> gtk::Widget {
     let button = kit::button("Add the first secret", "primary");
     let this = Rc::clone(app);
     button.connect_clicked(move |_| Dialog::first(&this));
+    let restore = kit::button("Restore a backup", "ghost");
+    let this = Rc::clone(app);
+    restore.connect_clicked(move |_| settings::restore_vault(&this));
     let heading = heading("No vault on this machine yet");
-    screen(&kit::column(
-        16,
-        &[
-            kit::logo(LOGO).upcast_ref(),
-            heading.upcast_ref(),
-            button.upcast_ref(),
-        ],
-    ))
+    screen(&kit::column(16, &[kit::logo(LOGO).upcast_ref(), heading.upcast_ref(), button.upcast_ref(), restore.upcast_ref()]))
 }
 
 pub fn unreachable(app: &Rc<App>, problem: &str) -> gtk::Widget {
@@ -96,12 +100,7 @@ pub fn unreachable(app: &Rc<App>, problem: &str) -> gtk::Widget {
     let detail = centered(&kit::sentence(problem), "dim");
     screen(&kit::column(
         14,
-        &[
-            kit::logo(LOGO).upcast_ref(),
-            heading("The envault daemon does not answer").upcast_ref(),
-            detail.upcast_ref(),
-            button.upcast_ref(),
-        ],
+        &[kit::logo(LOGO).upcast_ref(), heading("The envault daemon does not answer").upcast_ref(), detail.upcast_ref(), button.upcast_ref()],
     ))
 }
 
@@ -125,12 +124,7 @@ pub fn not_installed(app: &Rc<App>) -> gtk::Widget {
     });
     screen(&kit::column(
         16,
-        &[
-            kit::logo(LOGO).upcast_ref(),
-            heading("The envault daemon is not installed").upcast_ref(),
-            button.upcast_ref(),
-            problem.upcast_ref(),
-        ],
+        &[kit::logo(LOGO).upcast_ref(), heading("The envault daemon is not installed").upcast_ref(), button.upcast_ref(), problem.upcast_ref()],
     ))
 }
 
@@ -151,10 +145,7 @@ fn screen(form: &gtk::Box) -> gtk::Widget {
     form.set_halign(gtk::Align::Center);
     form.set_valign(gtk::Align::Center);
     form.set_margin_bottom(48);
-    let scroller = gtk::ScrolledWindow::builder()
-        .hscrollbar_policy(gtk::PolicyType::Never)
-        .child(&form)
-        .build();
+    let scroller = gtk::ScrolledWindow::builder().hscrollbar_policy(gtk::PolicyType::Never).child(&form).build();
     let view = adw::ToolbarView::builder().content(&scroller).build();
     view.add_top_bar(&adw::HeaderBar::builder().show_title(false).build());
     view.upcast()

@@ -148,7 +148,10 @@ impl Lab {
 
     fn import(&self) {
         fs::write(self.home.join(".env"), "TOKEN=sk_test_fake\nPORT=80\n").unwrap();
-        self.succeeds("import .env --as shop", &["pass", "pass"]);
+        self.succeeds(
+            "import .env --as shop",
+            &["copper-river-maple", "copper-river-maple"],
+        );
     }
 
     fn list(&self) -> String {
@@ -201,7 +204,10 @@ impl Drop for Lab {
 #[test]
 fn secrets_survive_a_killed_daemon() {
     let mut lab = Lab::new("kill");
-    let screen = lab.succeeds("set shop/KEY", &["sk_fake", "pass", "pass"]);
+    let screen = lab.succeeds(
+        "set shop/KEY",
+        &["sk_fake", "copper-river-maple", "copper-river-maple"],
+    );
     assert!(!screen.contains("sk_fake"), "{screen}");
     assert_eq!(lab.list(), "shop/KEY  always\n");
     let mode = fs::metadata(lab.vault()).unwrap().permissions().mode();
@@ -212,7 +218,7 @@ fn secrets_survive_a_killed_daemon() {
     assert_eq!(locked.status.code(), Some(78));
     assert!(String::from_utf8_lossy(&locked.stderr).contains("the vault is locked"));
     assert_eq!(lab.typed("unlock", &["wrong"]).0, 77);
-    lab.succeeds("unlock", &["pass"]);
+    lab.succeeds("unlock", &["copper-river-maple"]);
 
     let other_sandbox = lab
         .command(ENVAULT)
@@ -261,29 +267,293 @@ fn a_vault_from_a_newer_format_is_not_reported_as_damaged() {
 }
 
 #[test]
+fn refused_secret_names_explain_the_hyphen_rule_and_suggest_a_valid_name() {
+    let lab = Lab::new("secret-name");
+    let (code, screen) = lab.typed("set acme/api-token", &[]);
+    assert_eq!(code, 78, "{screen}");
+    assert!(
+        screen.contains("hyphens are not allowed after the last slash"),
+        "{screen}"
+    );
+    assert!(screen.contains("acme/API_TOKEN"), "{screen}");
+    let (code, screen) = lab.typed("set shop/stripe-key", &[]);
+    assert_eq!(code, 78, "{screen}");
+    assert!(screen.contains("shop/STRIPE_KEY"), "{screen}");
+}
+
+#[test]
+fn a_vault_with_a_short_existing_password_still_opens() {
+    let lab = Lab::new("short-password");
+    let mut recipient = scrypt::Recipient::new("pass".into());
+    recipient.set_work_factor(10);
+    let encryptor =
+        Encryptor::with_recipients(std::iter::once(&recipient as &dyn age::Recipient)).unwrap();
+    let mut sealed = Vec::new();
+    let mut writer = encryptor.wrap_output(&mut sealed).unwrap();
+    writer
+        .write_all(
+            br#"{"format":1,"settings":{"auto_lock_minutes":null,"approval":"button","gui_sign_out_minutes":15},"secrets":{"shop/KEY":{"value":"sk_fake","mode":"always"}}}"#,
+        )
+        .unwrap();
+    writer.finish().unwrap();
+    fs::write(lab.vault(), sealed).unwrap();
+
+    assert!(lab.succeeds("show shop/KEY", &["pass"]).contains("sk_fake"));
+}
+
+#[test]
+fn new_passwords_need_twelve_characters_and_status_warns_about_old_backups() {
+    let lab = Lab::new("password-policy");
+    let status = lab.succeeds("status", &[]);
+    assert!(
+        !status.contains("last backup is older than 7 days"),
+        "{status}"
+    );
+    let (code, screen) = lab.typed("set shop/KEY", &["sk_fake", "short"]);
+    assert_eq!(code, 78, "{screen}");
+    assert!(screen.contains("at least 12 characters"), "{screen}");
+    assert!(screen.contains("three unrelated words"), "{screen}");
+    assert!(!lab.vault().exists());
+
+    let (code, screen) = lab.typed(
+        "set shop/KEY",
+        &["sk_fake", "maple-river-copper", "maple-river-copper"],
+    );
+    assert_eq!(code, 78, "{screen}");
+    assert!(screen.contains("published example"), "{screen}");
+    assert!(!lab.vault().exists());
+    lab.succeeds(
+        "set shop/KEY",
+        &["sk_fake", "forest-river-copper", "forest-river-copper"],
+    );
+    let (code, screen) = lab.typed("password", &["forest-river-copper", "short"]);
+    assert_eq!(code, 78, "{screen}");
+    assert!(screen.contains("at least 12 characters"), "{screen}");
+    assert!(
+        lab.succeeds("show shop/KEY", &["forest-river-copper"])
+            .contains("sk_fake")
+    );
+
+    let status = lab.succeeds("status", &[]);
+    assert!(
+        status.contains("last backup is older than 7 days"),
+        "{status}"
+    );
+    lab.succeeds("backup copy.age", &[]);
+    let status = lab.succeeds("status", &[]);
+    assert!(
+        !status.contains("last backup is older than 7 days"),
+        "{status}"
+    );
+}
+
+#[test]
+fn backup_reports_the_written_file_when_its_date_cannot_be_recorded() {
+    let lab = Lab::new("backup-marker-failure");
+    lab.succeeds(
+        "set shop/KEY",
+        &["sk_fake", "copper-river-maple", "copper-river-maple"],
+    );
+    let marker = lab.home.join(".local/share/envault/last-backup");
+    fs::create_dir(&marker).unwrap();
+
+    let (code, screen) = lab.typed("backup copy.age", &[]);
+    assert_ne!(code, 0, "{screen}");
+    assert!(screen.contains("the backup was written to"), "{screen}");
+    assert!(lab.home.join("copy.age").exists());
+}
+
+#[test]
 fn a_backup_brings_a_deleted_vault_back() {
     let lab = Lab::new("backup");
-    lab.succeeds("set shop/KEY", &["sk_fake", "pass", "pass"]);
+    lab.succeeds(
+        "set shop/KEY",
+        &["sk_fake", "copper-river-maple", "copper-river-maple"],
+    );
     lab.succeeds("backup copy.age", &[]);
     fs::remove_file(lab.vault()).unwrap();
-    lab.succeeds("restore copy.age", &["pass"]);
+    lab.succeeds("restore copy.age", &["copper-river-maple"]);
     assert!(lab.succeeds("status", &[]).contains("vault: locked"));
-    assert!(lab.succeeds("show shop/KEY", &["pass"]).contains("sk_fake"));
+    assert!(
+        lab.succeeds("show shop/KEY", &["copper-river-maple"])
+            .contains("sk_fake")
+    );
+    lab.succeeds("set shop/OTHER", &["another"]);
+    let old_vault = fs::read(lab.vault()).unwrap();
+    let first = lab.succeeds("restore copy.age", &["copper-river-maple"]);
+    let first_path = first
+        .split("The previous vault is saved at ")
+        .nth(1)
+        .and_then(|text| text.split(". The vault is locked.").next())
+        .expect("first restore reports its recovery file");
+    let first_path = Path::new(first_path);
+    assert!(first_path.exists(), "{first}");
+    assert_eq!(fs::read(first_path).unwrap(), old_vault);
+    let second = lab.succeeds("restore copy.age", &["copper-river-maple"]);
+    let second_path = second
+        .split("The previous vault is saved at ")
+        .nth(1)
+        .and_then(|text| text.split(". The vault is locked.").next())
+        .expect("second restore reports its recovery file");
+    assert_ne!(first_path, Path::new(second_path));
+    assert!(Path::new(second_path).exists(), "{second}");
+    lab.succeeds(
+        &format!("restore {}", first_path.display()),
+        &["copper-river-maple"],
+    );
+    assert!(
+        lab.succeeds("show shop/OTHER", &["copper-river-maple"])
+            .contains("another")
+    );
+    let names = lab.list();
+    assert!(names.contains("shop/KEY"), "{names}");
+    assert!(names.contains("shop/OTHER"), "{names}");
+    assert!(
+        lab.succeeds("show shop/KEY", &["copper-river-maple"])
+            .contains("sk_fake")
+    );
 
     let vault = fs::read(lab.vault()).unwrap();
     let mut damaged = vault.clone();
     *damaged.last_mut().unwrap() ^= 1;
     fs::write(lab.home.join("damaged.age"), damaged).unwrap();
-    let (code, screen) = lab.typed("restore damaged.age", &["pass"]);
+    let (code, screen) = lab.typed("restore damaged.age", &["copper-river-maple"]);
     assert_eq!(code, 78, "{screen}");
     assert_eq!(fs::read(lab.vault()).unwrap(), vault);
-    assert_eq!(lab.list(), "shop/KEY  always\n");
+    let names = lab.list();
+    assert!(names.contains("shop/KEY"), "{names}");
+    assert!(names.contains("shop/OTHER"), "{names}");
+}
+
+#[test]
+fn backup_age_resets_for_new_and_restored_vaults() {
+    let mut lab = Lab::new("backup-age");
+    lab.succeeds(
+        "set shop/OLD",
+        &["old", "copper-river-maple", "copper-river-maple"],
+    );
+    lab.succeeds("backup old.age", &[]);
+    let moved = lab.home.join(".local/share/envault/vault.old");
+    fs::rename(lab.vault(), moved).unwrap();
+    lab.kill_daemon();
+
+    lab.succeeds(
+        "set shop/NEW",
+        &["new", "copper-river-maple", "copper-river-maple"],
+    );
+    let status = lab.succeeds("status", &[]);
+    assert!(
+        status.contains("last backup is older than 7 days"),
+        "{status}"
+    );
+
+    lab.succeeds("backup new.age", &[]);
+    lab.succeeds("restore old.age", &["copper-river-maple"]);
+    let status = lab.succeeds("status", &[]);
+    assert!(
+        status.contains("last backup is older than 7 days"),
+        "{status}"
+    );
+    let marker = lab.home.join(".local/share/envault/last-backup");
+    assert_eq!(fs::read_to_string(&marker).unwrap().trim(), "restored");
+    lab.succeeds("backup current.age", &[]);
+    assert!(
+        fs::read_to_string(&marker)
+            .unwrap()
+            .trim()
+            .parse::<u64>()
+            .is_ok()
+    );
+    assert!(
+        !lab.succeeds("status", &[])
+            .contains("last backup is older than 7 days")
+    );
+    assert!(
+        lab.succeeds("show shop/OLD", &["copper-river-maple"])
+            .contains("old")
+    );
+}
+
+#[test]
+fn restore_reports_its_recovery_copy_when_the_status_marker_cannot_be_written() {
+    let lab = Lab::new("restore-marker-failure");
+    lab.succeeds(
+        "set shop/KEY",
+        &["old", "copper-river-maple", "copper-river-maple"],
+    );
+    lab.succeeds("backup copy.age", &[]);
+    lab.succeeds("set shop/OTHER", &["new"]);
+    let old_vault = fs::read(lab.vault()).unwrap();
+
+    let marker = lab.home.join(".local/share/envault/last-backup");
+    fs::remove_file(&marker).unwrap();
+    fs::create_dir(&marker).unwrap();
+
+    let (code, screen) = lab.typed("restore copy.age", &["copper-river-maple"]);
+    assert_eq!(code, 0, "{screen}");
+    assert!(
+        screen.contains("Warning: The backup status could not be updated"),
+        "{screen}"
+    );
+    assert!(
+        screen.contains("old backup marker could not be cleared"),
+        "{screen}"
+    );
+    let recovery = screen
+        .split_once("The previous vault is saved at ")
+        .map(|(_, text)| {
+            text.split(" Warning:")
+                .next()
+                .unwrap_or(text)
+                .trim()
+                .trim_end_matches('.')
+        })
+        .expect("restore warning reports its recovery file");
+    assert!(recovery.contains("vault.age.before-restore-"), "{screen}");
+    assert_eq!(fs::read(recovery).unwrap(), old_vault);
+    assert_ne!(fs::read(lab.vault()).unwrap(), old_vault);
+    assert!(
+        lab.succeeds("show shop/KEY", &["copper-river-maple"])
+            .contains("old")
+    );
+}
+
+#[test]
+fn a_failed_restore_removes_its_recovery_copy() {
+    let lab = Lab::new("failed-restore");
+    lab.succeeds(
+        "set shop/KEY",
+        &["sk_fake", "copper-river-maple", "copper-river-maple"],
+    );
+    lab.succeeds("backup copy.age", &[]);
+    let old_vault = fs::read(lab.vault()).unwrap();
+    let temporary = lab.home.join(".local/share/envault/vault.age.tmp");
+    fs::create_dir(&temporary).unwrap();
+
+    let (code, screen) = lab.typed("restore copy.age", &["copper-river-maple"]);
+    assert_ne!(code, 0, "{screen}");
+    assert!(screen.contains("cannot write"), "{screen}");
+    assert_eq!(fs::read(lab.vault()).unwrap(), old_vault);
+    let recovery_files = fs::read_dir(lab.home.join(".local/share/envault"))
+        .unwrap()
+        .filter_map(|entry| entry.ok())
+        .filter(|entry| {
+            entry
+                .file_name()
+                .to_string_lossy()
+                .contains("before-restore")
+        })
+        .count();
+    assert_eq!(recovery_files, 0);
 }
 
 #[test]
 fn only_the_password_reveals_replaces_or_deletes() {
     let lab = Lab::new("password");
-    lab.succeeds("set shop/KEY", &["first", "pass", "pass"]);
+    lab.succeeds(
+        "set shop/KEY",
+        &["first", "copper-river-maple", "copper-river-maple"],
+    );
     lab.succeeds("set shop/OTHER", &["other"]);
     for (command, answers) in [
         ("show shop/KEY", &["wrong"] as &[&str]),
@@ -294,10 +564,20 @@ fn only_the_password_reveals_replaces_or_deletes() {
     ] {
         assert_eq!(lab.typed(command, answers).0, 77, "{command}");
     }
-    lab.succeeds("password", &["pass", "pass2", "pass2"]);
-    lab.succeeds("remove shop/OTHER", &["pass2"]);
+    lab.succeeds(
+        "password",
+        &[
+            "copper-river-maple",
+            "forest-copper-maple",
+            "forest-copper-maple",
+        ],
+    );
+    lab.succeeds("remove shop/OTHER", &["forest-copper-maple"]);
     assert_eq!(lab.list(), "shop/KEY  always\n");
-    assert!(lab.succeeds("show shop/KEY", &["pass2"]).contains("first"));
+    assert!(
+        lab.succeeds("show shop/KEY", &["forest-copper-maple"])
+            .contains("first")
+    );
 
     let mut changed = fs::read(lab.vault()).unwrap();
     changed.push(b'x');
@@ -310,12 +590,15 @@ fn only_the_password_reveals_replaces_or_deletes() {
 #[test]
 fn mode_only_save_keeps_the_value_changed_since_dialog_load() {
     let lab = Lab::new("save-mode");
-    lab.succeeds("set shop/KEY", &["old-value", "pass", "pass"]);
+    lab.succeeds(
+        "set shop/KEY",
+        &["old-value", "copper-river-maple", "copper-river-maple"],
+    );
     assert!(
-        lab.succeeds("show shop/KEY", &["pass"])
+        lab.succeeds("show shop/KEY", &["copper-river-maple"])
             .contains("old-value")
     );
-    lab.succeeds("set shop/KEY", &["new-value", "pass"]);
+    lab.succeeds("set shop/KEY", &["new-value", "copper-river-maple"]);
 
     let save_mode = || {
         let mut stream =
@@ -327,7 +610,7 @@ fn mode_only_save_keeps_the_value_changed_since_dialog_load() {
             name: "shop/KEY".to_owned(),
             value: None,
             mode: Some(Mode::Never),
-            password: Some(Secret::new("pass".to_owned())),
+            password: Some(Secret::new("copper-river-maple".to_owned())),
             new_password: None,
         };
         assert!(
@@ -341,11 +624,11 @@ fn mode_only_save_keeps_the_value_changed_since_dialog_load() {
     assert!(matches!(save_mode(), Reply::Replaced));
     assert_eq!(lab.list(), "shop/KEY  never\n");
     assert!(
-        lab.succeeds("show shop/KEY", &["pass"])
+        lab.succeeds("show shop/KEY", &["copper-river-maple"])
             .contains("new-value")
     );
 
-    lab.succeeds("remove shop/KEY", &["pass"]);
+    lab.succeeds("remove shop/KEY", &["copper-river-maple"]);
     assert!(
         matches!(save_mode(), Reply::Failed(error) if error.message.contains("is not in the vault"))
     );
@@ -390,8 +673,8 @@ fn an_allowed_command_gets_its_secrets_and_piped_output_is_masked() {
     assert_eq!((code, output.as_str()), (5, "*** 80\n"));
     assert!(errors.ends_with("***\n"), "{errors}");
 
-    lab.succeeds("mode shop/PORT never", &["pass"]);
-    lab.succeeds("mode shop/TOKEN once", &["pass"]);
+    lab.succeeds("mode shop/PORT never", &["copper-river-maple"]);
+    lab.succeeds("mode shop/TOKEN once", &["copper-river-maple"]);
     let run = lab.run("true");
     let question = lab.answer("zenity", "0");
     assert!(
@@ -457,16 +740,16 @@ fn a_changed_secret_ends_a_late_allow() {
     };
 
     allow_late("echo removed");
-    lab.succeeds("remove shop/TOKEN", &["pass"]);
+    lab.succeeds("remove shop/TOKEN", &["copper-river-maple"]);
     lab.succeeds("set shop/TOKEN", &["sk_test_new"]);
     asks_again("echo removed");
 
     allow_late("echo mode");
-    lab.succeeds("mode shop/TOKEN once", &["pass"]);
+    lab.succeeds("mode shop/TOKEN once", &["copper-river-maple"]);
     asks_again("echo mode");
 
     allow_late("echo replaced");
-    lab.succeeds("set shop/TOKEN", &["sk_test_other", "pass"]);
+    lab.succeeds("set shop/TOKEN", &["sk_test_other", "copper-river-maple"]);
     asks_again("echo replaced");
 }
 
@@ -478,11 +761,14 @@ fn a_locked_vault_opens_after_allow_and_the_password() {
     let run = lab.run("echo ran");
     lab.answer("zenity", "0");
     assert!(!lab.answer("pinentry", "wrong").contains("SETERROR"));
-    assert!(lab.answer("pinentry", "pass").contains("SETERROR"));
+    assert!(
+        lab.answer("pinentry", "copper-river-maple")
+            .contains("SETERROR")
+    );
     assert_eq!(finish(run).1, "ran\n");
 
     // The lock ends the approval of TOKEN after the question that left it out.
-    lab.succeeds("mode shop/TOKEN once", &["pass"]);
+    lab.succeeds("mode shop/TOKEN once", &["copper-river-maple"]);
     let run = lab.run("echo first");
     lab.answer("zenity", "0");
     assert_eq!(finish(run).0, 0);
@@ -493,12 +779,12 @@ fn a_locked_vault_opens_after_allow_and_the_password() {
     }
     lab.succeeds("lock", &[]);
     assert!(!lab.answer("zenity", "0").contains("shop/TOKEN"));
-    lab.answer("pinentry", "pass");
+    lab.answer("pinentry", "copper-river-maple");
     let both = "TOKEN &lt;- shop/TOKEN\nPORT &lt;- shop/PORT";
     assert!(lab.answer("zenity", "0").contains(both));
     assert_eq!(finish(run).1, "second\n");
 
-    lab.succeeds("remove shop/PORT", &["pass"]);
+    lab.succeeds("remove shop/PORT", &["copper-river-maple"]);
     let (code, _, errors) = finish(lab.run("echo ran"));
     assert_eq!(code, 78);
     assert!(errors.contains("shop/PORT is not in the vault"), "{errors}");
@@ -509,7 +795,7 @@ fn the_password_setting_lets_only_polkit_allow() {
     let lab = Lab::new("polkit");
     lab.import();
     assert_eq!(lab.typed("config approval password", &["wrong"]).0, 77);
-    let screen = lab.succeeds("config approval password", &["pass"]);
+    let screen = lab.succeeds("config approval password", &["copper-river-maple"]);
     // The hint depends on whether this machine has the policy file.
     let policy = "/usr/share/polkit-1/actions/io.github.thanhbinh1905.envault.policy";
     let is_installed = Path::new(policy).exists();
@@ -554,7 +840,10 @@ fn the_password_setting_lets_only_polkit_allow() {
 #[test]
 fn a_run_names_its_secrets_and_their_variables() {
     let lab = Lab::new("names");
-    let screen = lab.succeeds("set COOKIE", &["", "one", "pass", "pass"]);
+    let screen = lab.succeeds(
+        "set COOKIE",
+        &["", "one", "copper-river-maple", "copper-river-maple"],
+    );
     assert!(screen.contains("Prefix (Enter = default): "), "{screen}");
     assert!(screen.contains("Stored default/COOKIE."), "{screen}");
     let screen = lab.succeeds("set COOKIE", &["acme/prod", "two"]);
@@ -568,7 +857,7 @@ fn a_run_names_its_secrets_and_their_variables() {
     assert!(piped.wait().unwrap().success());
     assert!(lab.list().contains("default/PIPED"));
 
-    lab.succeeds("mode acme/prod/COOKIE once", &["pass"]);
+    lab.succeeds("mode acme/prod/COOKIE once", &["copper-river-maple"]);
     let run = lab.run_with(&["COOKIE=acme/prod/COOKIE"], "echo $COOKIE");
     let question = lab.answer("zenity", "0");
     assert!(question.contains("\nCOOKIE &lt;- acme/prod/COOKIE\n"));
@@ -597,9 +886,12 @@ fn a_run_names_its_secrets_and_their_variables() {
 #[test]
 fn a_whole_prefix_covers_only_the_names_that_were_allowed() {
     let lab = Lab::new("prefix");
-    lab.succeeds("set acme/A", &["one", "pass", "pass"]);
+    lab.succeeds(
+        "set acme/A",
+        &["one", "copper-river-maple", "copper-river-maple"],
+    );
     lab.succeeds("set acme/prod/DEEP", &["deep"]);
-    lab.succeeds("mode acme/A once", &["pass"]);
+    lab.succeeds("mode acme/A once", &["copper-river-maple"]);
     let script = "echo $A $B $DEEP";
     let start = || lab.run_with(&["acme/*"], script);
 
@@ -631,7 +923,10 @@ fn a_whole_prefix_covers_only_the_names_that_were_allowed() {
     // A locked vault hides the names, so the password comes before the question.
     lab.succeeds("lock", &[]);
     let run = start();
-    assert!(lab.answer("pinentry", "pass").contains("acme/*"));
+    assert!(
+        lab.answer("pinentry", "copper-river-maple")
+            .contains("acme/*")
+    );
     let all = "(3)</b>\nA &lt;- acme/A\nB &lt;- acme/B\nC &lt;- acme/C\n";
     assert!(lab.answer("zenity", "0").contains(all));
     assert_eq!(finish(run).1, "one two\n");
@@ -655,7 +950,7 @@ fn an_app_popup_that_ends_without_an_answer_allows_nothing() {
     fs::write(&app, "#!/bin/sh\necho \"$*\" >> \"$HOME/app.asked\"\n").unwrap();
     fs::set_permissions(&app, fs::Permissions::from_mode(0o755)).unwrap();
     lab.kill_daemon();
-    lab.succeeds("config popup app", &["pass"]);
+    lab.succeeds("config popup app", &["copper-river-maple"]);
 
     let run = lab.run("echo $PORT");
     lab.answer("zenity", "0");
@@ -723,10 +1018,10 @@ fn an_agent_uses_only_the_axi_commands() {
     assert!(text.starts_with(locked), "{text}");
     let unlocks = run("echo $TOKEN");
     lab.answer("zenity", "0");
-    lab.answer("pinentry", "pass");
+    lab.answer("pinentry", "copper-river-maple");
     assert_eq!(finish(unlocks).1, "***\n");
 
-    lab.succeeds("mode shop/TOKEN never", &["pass"]);
+    lab.succeeds("mode shop/TOKEN never", &["copper-river-maple"]);
     let screen = lab.succeeds("axi run -s shop/TOKEN -- printenv TOKEN", &[]);
     assert_eq!(screen, "***\r\n");
 

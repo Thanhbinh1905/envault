@@ -29,11 +29,19 @@ use crate::{
 
 const TICK: Duration = Duration::from_secs(2);
 
+#[derive(Clone)]
+pub struct RestoreNotice {
+    pub text: String,
+    pub warning: Option<String>,
+}
+
 pub struct App {
     pub window: adw::ApplicationWindow,
     toasts: adw::ToastOverlay,
     password: RefCell<Option<Secret>>,
     last_use: Cell<Duration>,
+    clipboard_generation: Cell<u64>,
+    clipboard_value: RefCell<Option<Secret>>,
     main: RefCell<Option<Rc<Main>>>,
     close_after_settings: Cell<bool>,
     pub dialog: RefCell<Option<Rc<Dialog>>>,
@@ -41,6 +49,7 @@ pub struct App {
     kept: RefCell<Option<Edit>>,
     /// Says on the sign-in screen why the User must sign in again.
     heading: RefCell<Option<gtk::Label>>,
+    restore_notice: RefCell<Option<RestoreNotice>>,
     /// The prefixes that the User closed in the tree.
     pub closed: RefCell<BTreeSet<String>>,
     has_tray: Arc<AtomicBool>,
@@ -64,11 +73,14 @@ impl App {
             toasts,
             password: RefCell::default(),
             last_use: Cell::new(now()),
+            clipboard_generation: Cell::default(),
+            clipboard_value: RefCell::default(),
             main: RefCell::default(),
             close_after_settings: Cell::default(),
             dialog: RefCell::default(),
             kept: RefCell::default(),
             heading: RefCell::default(),
+            restore_notice: RefCell::default(),
             closed: RefCell::default(),
             has_tray: tray::start(),
         });
@@ -124,10 +136,7 @@ impl App {
     }
 
     fn saving_settings(&self) -> bool {
-        self.main
-            .borrow()
-            .as_ref()
-            .is_some_and(|main| main.saving_settings())
+        self.main.borrow().as_ref().is_some_and(|main| main.saving_settings())
     }
 
     pub fn settings_finished(&self, saved: bool) {
@@ -144,22 +153,34 @@ impl App {
         let Some(application) = self.window.application() else {
             return;
         };
-        let open = self
-            .dialog
-            .borrow()
-            .as_ref()
-            .and_then(|dialog| dialog.edit());
+        let open = self.dialog.borrow().as_ref().and_then(|dialog| dialog.edit());
         let kept = self.kept.borrow();
         let Some(edit) = open.as_ref().or(kept.as_ref()) else {
-            return application.quit();
+            return self.quit_app(&application);
         };
         let body = format!("Your edit to {} is not saved.", edit.title());
         let alert = kit::alert("Quit and discard the edit?", &body, "Quit");
         alert.set_response_label("cancel", "Keep editing");
         alert.set_response_appearance("ok", adw::ResponseAppearance::Destructive);
-        alert.connect_response(Some("ok"), move |_, _| application.quit());
+        let this = Rc::clone(self);
+        alert.connect_response(Some("ok"), move |_, _| this.quit_app(&application));
         self.open();
         alert.present(Some(&self.window));
+    }
+
+    fn quit_app(self: &Rc<Self>, application: &gtk::Application) {
+        let Some(copied) = self.clipboard_value.borrow().clone() else {
+            return application.quit();
+        };
+        self.window.set_sensitive(false);
+        let clipboard = self.window.clipboard();
+        let application = application.clone();
+        glib::spawn_future_local(async move {
+            if clipboard.read_text_future().await.ok().flatten().is_some_and(|current| current.as_str() == copied.as_str()) {
+                clipboard.set_text("");
+            }
+            application.quit();
+        });
     }
 
     fn watch_use(self: &Rc<Self>) {
@@ -168,10 +189,7 @@ impl App {
         let this = Rc::clone(self);
         events.connect_event(move |_, event| {
             use gdk::EventType::{ButtonPress, KeyPress, MotionNotify, Scroll, TouchBegin};
-            let is_use = matches!(
-                event.event_type(),
-                ButtonPress | KeyPress | MotionNotify | Scroll | TouchBegin
-            );
+            let is_use = matches!(event.event_type(), ButtonPress | KeyPress | MotionNotify | Scroll | TouchBegin);
             if is_use {
                 this.last_use.set(now());
             }
@@ -190,19 +208,11 @@ impl App {
             let changed = Some("ActiveChanged");
             // The subscription ends with the process.
             #[allow(deprecated)]
-            bus.signal_subscribe(
-                None,
-                Some(interface),
-                changed,
-                None,
-                None,
-                flags,
-                move |_, _, _, _, _, active| {
-                    if active.child_value(0).get::<bool>() == Some(true) {
-                        this.sign_out();
-                    }
-                },
-            );
+            bus.signal_subscribe(None, Some(interface), changed, None, None, flags, move |_, _, _, _, _, active| {
+                if active.child_value(0).get::<bool>() == Some(true) {
+                    this.sign_out();
+                }
+            });
         }
     }
 
@@ -224,10 +234,16 @@ impl App {
             let screen = match state {
                 Ok(State::None) => sign_in::no_vault(&this),
                 Ok(state) => {
-                    let heading = was_signed_in.then(|| sign_in::heading(""));
+                    let message = this.restore_notice.borrow().clone();
+                    let heading = (was_signed_in || message.is_some()).then(|| sign_in::heading(if message.is_some() { "Backup restored" } else { "" }));
                     this.heading.replace(heading.clone());
                     this.show_state(state);
                     sign_in::password(&this, heading.as_ref(), this.kept.borrow().as_ref())
+                }
+                Err(_) if this.restore_notice.borrow().is_some() => {
+                    let heading = sign_in::heading("Backup restored");
+                    this.heading.replace(Some(heading.clone()));
+                    sign_in::password(&this, Some(&heading), this.kept.borrow().as_ref())
                 }
                 Err(error) => match daemon::is_installed().await {
                     Ok(false) => sign_in::not_installed(&this),
@@ -240,6 +256,9 @@ impl App {
 
     /// The popup can unlock the vault while this window is signed out.
     fn show_state(&self, state: State) {
+        if self.restore_notice.borrow().is_some() {
+            return;
+        }
         if let Some(heading) = &*self.heading.borrow() {
             heading.set_label(match state {
                 State::Locked => "The vault locked",
@@ -253,11 +272,13 @@ impl App {
         self.show_start(false);
     }
 
+    pub fn has_kept_edit(&self) -> bool {
+        self.kept.borrow().is_some()
+    }
+
     /// Checks the password with the daemon, on an open vault too.
     pub async fn sign_in(self: &Rc<Self>, password: Secret) -> Result<()> {
-        let request = Request::Unlock {
-            password: Some(password.clone()),
-        };
+        let request = Request::Unlock { password: Some(password.clone()) };
         match daemon::send(request).await? {
             Reply::Done | Reply::Unchanged => self.signed_in(password).await,
             _ => Err(Error::version_mismatch()),
@@ -265,11 +286,13 @@ impl App {
     }
 
     async fn signed_in(self: &Rc<Self>, password: Secret) -> Result<()> {
+        let restore_notice = self.restore_notice.take();
         self.password.replace(Some(password));
         self.last_use.set(now());
         let main = Main::new(self);
         if let Err(error) = main.load().await {
             self.password.take();
+            self.restore_notice.replace(restore_notice);
             return Err(error);
         }
         self.toasts.set_child(Some(main.widget()));
@@ -291,10 +314,7 @@ impl App {
     /// Takes the current password from the User, not from the sign-in. A wrong one keeps the
     /// User signed in.
     pub async fn change_password(self: &Rc<Self>, current: Secret, new: Secret) -> Result<()> {
-        let request = Request::Password {
-            password: Some(current),
-            new_password: Some(new.clone()),
-        };
+        let request = Request::Password { password: Some(current), new_password: Some(new.clone()) };
         match daemon::send(request).await? {
             Reply::Done => {
                 self.password.replace(Some(new));
@@ -312,6 +332,7 @@ impl App {
         if self.password.take().is_none() {
             return;
         }
+        self.restore_notice.take();
         self.main.take();
         self.close_after_settings.set(false);
         if let Some(dialog) = self.dialog.take() {
@@ -337,10 +358,7 @@ impl App {
             }
             return;
         }
-        let Ok(State::Unlocked {
-            gui_sign_out_minutes: limit,
-        }) = state
-        else {
+        let Ok(State::Unlocked { gui_sign_out_minutes: limit }) = state else {
             return self.sign_out();
         };
         let limit = limit.map(|minutes| Duration::from_secs(60 * u64::from(minutes)));
@@ -360,10 +378,7 @@ impl App {
     }
 
     /// Sends a request that may need the password. The answer can sign the User out.
-    pub async fn send(
-        self: &Rc<Self>,
-        build: impl FnOnce(Option<Secret>) -> Request,
-    ) -> Result<Reply> {
+    pub async fn send(self: &Rc<Self>, build: impl FnOnce(Option<Secret>) -> Request) -> Result<Reply> {
         let password = self.password.borrow().clone();
         match daemon::send(build(password)).await {
             Ok(Reply::Need(Need::Unlock)) => {
@@ -377,6 +392,27 @@ impl App {
             }
             answer => answer,
         }
+    }
+
+    pub fn restored_backup(self: &Rc<Self>, notice: RestoreNotice) {
+        self.kept.take();
+        self.password.take();
+        self.main.take();
+        self.dialog.take();
+        while let Some(dialog) = self.window.visible_dialog() {
+            dialog.force_close();
+        }
+        self.restore_notice.replace(Some(notice));
+        self.show_start(false);
+        self.window.present();
+    }
+
+    pub fn restore_notice(&self) -> Option<RestoreNotice> {
+        self.restore_notice.borrow().clone()
+    }
+
+    pub fn secret_count(&self) -> Option<usize> {
+        self.main.borrow().as_ref().map(|main| main.secret_count())
     }
 
     pub fn reload(self: &Rc<Self>) {
@@ -394,9 +430,7 @@ impl App {
     /// The ask mode and the approvals of a secret, as the list shows them.
     pub fn stored(&self, name: &str) -> (Mode, Vec<Mapping>) {
         let main = self.main.borrow();
-        main.as_ref().map_or((Mode::Always, Vec::new()), |main| {
-            (main.mode(name), main.held(name))
-        })
+        main.as_ref().map_or((Mode::Always, Vec::new()), |main| (main.mode(name), main.held(name)))
     }
 
     pub fn toast(&self, text: &str) {
@@ -406,13 +440,37 @@ impl App {
         self.toasts.add_toast(toast.timeout(3).build());
     }
 
-    pub fn copy(&self, value: &Secret, name: &str) {
-        self.window.clipboard().set_text(value);
-        self.toast(&format!("Copied the value of {name}"));
+    pub fn copy(self: &Rc<Self>, value: &Secret) {
+        let clipboard = self.window.clipboard();
+        clipboard.set_text(value);
+        let copied = value.clone();
+        let generation = self.clipboard_generation.get().wrapping_add(1);
+        self.clipboard_generation.set(generation);
+        self.clipboard_value.replace(Some(copied.clone()));
+        let this = Rc::downgrade(self);
+        glib::timeout_add_seconds_local_once(30, move || {
+            let this = this.clone();
+            let clipboard = clipboard.clone();
+            let copied = copied.clone();
+            glib::spawn_future_local(async move {
+                let current = clipboard.read_text_future().await.ok().flatten();
+                if let Some(this) = this.upgrade()
+                    && this.clipboard_generation.get() == generation
+                {
+                    if current.as_deref() == Some(copied.as_str()) {
+                        clipboard.set_text("");
+                    }
+                    this.clipboard_value.take();
+                }
+            });
+        });
+        self.toast("Copied. Clears after 30 seconds.");
     }
 
     pub fn copy_name(&self, name: &str) {
         self.window.clipboard().set_text(name);
+        self.clipboard_generation.set(self.clipboard_generation.get().wrapping_add(1));
+        self.clipboard_value.take();
         self.toast(&format!("Copied the name {name}"));
     }
 }

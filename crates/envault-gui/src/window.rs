@@ -35,6 +35,7 @@ pub struct Main {
     results: gtk::Stack,
     nothing: gtk::Label,
     settings: Rc<SettingsPage>,
+    settings_indicator: gtk::Label,
     secrets: RefCell<Vec<(String, Mode)>>,
     held: RefCell<Vec<Mapping>>,
     rows: RefCell<Option<gtk::TreeListModel>>,
@@ -43,12 +44,8 @@ pub struct Main {
 
 impl Main {
     pub fn new(app: &Rc<App>) -> Rc<Self> {
-        let split = adw::OverlaySplitView::builder()
-            .show_sidebar(false)
-            .min_sidebar_width(190.0)
-            .max_sidebar_width(210.0)
-            .sidebar_width_fraction(0.22)
-            .build();
+        let split =
+            adw::OverlaySplitView::builder().show_sidebar(false).min_sidebar_width(186.0).max_sidebar_width(210.0).sidebar_width_fraction(0.22).build();
         let search = gtk::Entry::builder()
             .placeholder_text("Search")
             .primary_icon_name("edit-find-symbolic")
@@ -59,17 +56,10 @@ impl Main {
         search.update_property(&[gtk::accessible::Property::Label("Search")]);
         let list = gtk::ListView::builder().single_click_activate(true).build();
         list.update_property(&[gtk::accessible::Property::Label("Secrets by prefix")]);
-        let scroller = gtk::ScrolledWindow::builder()
-            .hscrollbar_policy(gtk::PolicyType::Never)
-            .child(&kit::class(list.clone(), "tree"))
-            .build();
+        let scroller = gtk::ScrolledWindow::builder().hscrollbar_policy(gtk::PolicyType::Never).child(&kit::class(list.clone(), "tree")).build();
         let main = Rc::new(Self {
             app: Rc::clone(app),
-            bin: adw::BreakpointBin::builder()
-                .width_request(520)
-                .height_request(300)
-                .child(&split)
-                .build(),
+            bin: adw::BreakpointBin::builder().width_request(520).height_request(300).child(&split).build(),
             split,
             pages: gtk::Stack::new(),
             search: kit::class(search, "search"),
@@ -79,6 +69,12 @@ impl Main {
             results: gtk::Stack::new(),
             nothing: kit::label("", "dim"),
             settings: SettingsPage::new(app),
+            settings_indicator: {
+                let indicator = kit::label("!", "backup-mark");
+                indicator.set_visible(false);
+                indicator.update_property(&[gtk::accessible::Property::Label("Backup needed")]);
+                indicator
+            },
             secrets: RefCell::default(),
             held: RefCell::default(),
             rows: RefCell::default(),
@@ -111,19 +107,14 @@ impl Main {
         self.results.add_named(&self.scroller, Some("list"));
         self.results.add_named(&nothing, Some("nothing"));
         self.pages.add_named(&self.results, Some("Secrets"));
-        self.pages
-            .add_named(self.settings.widget(), Some("Settings"));
+        self.pages.add_named(self.settings.widget(), Some("Settings"));
 
         let title = kit::label("Secrets", "ttl");
         let content = adw::ToolbarView::builder().content(&self.pages).build();
         content.add_top_bar(&self.header(&title));
         self.split.set_content(Some(&content));
         let sidebar = self.sidebar(&title);
-        self.settings
-            .controls
-            .bind_property("sensitive", &sidebar, "sensitive")
-            .sync_create()
-            .build();
+        self.settings.controls.bind_property("sensitive", &sidebar, "sensitive").sync_create().build();
         self.split.set_sidebar(Some(&sidebar));
 
         self.list.set_factory(Some(&self.factory()));
@@ -137,20 +128,13 @@ impl Main {
             if row.is_expandable() {
                 row.set_expanded(!row.is_expanded());
             } else if let Some(node) = node(&row) {
-                Dialog::show(
-                    &main.app,
-                    &node.path,
-                    main.mode(&node.path),
-                    &main.held(&node.path),
-                );
+                Dialog::show(&main.app, &node.path, main.mode(&node.path), &main.held(&node.path));
             }
         });
         let app = Rc::clone(&self.app);
         let action = gtk::CallbackAction::new(move |list, _| {
             let line = list.focus_child().and_then(|row| row.first_child());
-            let row = line
-                .and_then(|line| line.first_child())
-                .and_downcast::<gtk::TreeExpander>();
+            let row = line.and_then(|line| line.first_child()).and_downcast::<gtk::TreeExpander>();
             match row.and_then(|row| node(&row.list_row()?)) {
                 Some(node) if matches!(node.kind, Kind::Secret(_)) => app.copy_name(&node.path),
                 _ => return glib::Propagation::Proceed,
@@ -171,15 +155,23 @@ impl Main {
 
     fn header(self: &Rc<Self>, title: &gtk::Label) -> adw::HeaderBar {
         let toggle = kit::icon_button("sidebar-show", "Show the sidebar");
+        let mark = kit::label("!", "backup-mark header-mark");
+        mark.set_visible(false);
+        mark.set_can_target(false);
+        mark.set_halign(gtk::Align::End);
+        mark.set_valign(gtk::Align::Start);
+        mark.set_margin_top(3);
+        mark.set_margin_end(3);
+        mark.update_property(&[gtk::accessible::Property::Label("Backup needed")]);
+        self.settings_indicator.bind_property("visible", &mark, "visible").sync_create().build();
+        let toggle_wrap = gtk::Overlay::new();
+        toggle_wrap.set_child(Some(&toggle));
+        toggle_wrap.add_overlay(&mark);
         let split = self.split.clone();
         toggle.connect_clicked(move |_| split.set_show_sidebar(!split.shows_sidebar()));
         let button = toggle.clone();
         self.split.connect_show_sidebar_notify(move |split| {
-            let verb = if split.shows_sidebar() {
-                "Hide"
-            } else {
-                "Show"
-            };
+            let verb = if split.shows_sidebar() { "Hide" } else { "Show" };
             kit::set_name(&button, &format!("{verb} the sidebar"));
         });
         let lock = kit::icon_button("system-lock-screen", "Lock the vault");
@@ -198,33 +190,19 @@ impl Main {
             }
         });
 
-        let header = adw::HeaderBar::builder()
-            .show_title(false)
-            .show_start_title_buttons(false)
-            .build();
-        header.pack_start(&toggle);
+        let header = adw::HeaderBar::builder().show_title(false).show_start_title_buttons(false).build();
+        header.pack_start(&toggle_wrap);
         header.pack_start(title);
         header.pack_start(&self.search);
         header.pack_end(&lock);
         header.pack_end(&add);
         header.pack_end(&self.fold);
         for button in [&toggle, &lock] {
-            self.settings
-                .controls
-                .bind_property("sensitive", button, "sensitive")
-                .sync_create()
-                .build();
+            self.settings.controls.bind_property("sensitive", button, "sensitive").sync_create().build();
         }
-        for (widget, name) in [
-            (self.search.upcast_ref::<gtk::Widget>(), "visible"),
-            (add.upcast_ref(), "visible"),
-        ] {
+        for (widget, name) in [(self.search.upcast_ref::<gtk::Widget>(), "visible"), (add.upcast_ref(), "visible")] {
             let pages = &self.pages;
-            pages
-                .bind_property("visible-child-name", widget, name)
-                .transform_to(|_, page: &str| Some(page == "Secrets"))
-                .sync_create()
-                .build();
+            pages.bind_property("visible-child-name", widget, name).transform_to(|_, page: &str| Some(page == "Secrets")).sync_create().build();
         }
         let main = Rc::downgrade(self);
         self.pages.connect_visible_child_name_notify(move |_| {
@@ -233,11 +211,7 @@ impl Main {
             }
         });
 
-        let limit = adw::BreakpointCondition::new_length(
-            adw::BreakpointConditionLengthType::MaxWidth,
-            640.0,
-            adw::LengthUnit::Px,
-        );
+        let limit = adw::BreakpointCondition::new_length(adw::BreakpointConditionLengthType::MaxWidth, 640.0, adw::LengthUnit::Px);
         let narrow = adw::Breakpoint::new(limit);
         narrow.add_setter(&self.split, "collapsed", Some(&true.to_value()));
         narrow.add_setter(&add, "label", Some(&"Add".to_value()));
@@ -257,16 +231,16 @@ impl Main {
     }
 
     fn sidebar(self: &Rc<Self>, title: &gtk::Label) -> adw::ToolbarView {
-        let tabs = gtk::ListBox::builder()
-            .selection_mode(gtk::SelectionMode::Browse)
-            .margin_top(6)
-            .build();
-        for (icon, name) in [
-            ("dialog-password", "Secrets"),
-            ("emblem-system", "Settings"),
-        ] {
+        let tabs = gtk::ListBox::builder().selection_mode(gtk::SelectionMode::Browse).margin_top(6).build();
+        for (icon, name) in [("dialog-password", "Secrets"), ("emblem-system", "Settings")] {
             let image = gtk::Image::from_icon_name(&format!("{icon}-symbolic"));
-            let tab = kit::row(11, &[image.upcast_ref(), kit::label(name, "").upcast_ref()]);
+            let label = kit::label(name, "");
+            label.set_hexpand(true);
+            let tab = if name == "Settings" {
+                kit::row(11, &[image.upcast_ref(), label.upcast_ref(), self.settings_indicator.upcast_ref()])
+            } else {
+                kit::row(11, &[image.upcast_ref(), label.upcast_ref()])
+            };
             tabs.append(&gtk::ListBoxRow::builder().child(&tab).build());
         }
         let (main, title) = (Rc::downgrade(self), title.clone());
@@ -283,19 +257,9 @@ impl Main {
         });
         tabs.select_row(tabs.row_at_index(0).as_ref());
 
-        let brand = kit::row(
-            9,
-            &[
-                kit::logo(26).upcast_ref(),
-                kit::label("envault", "ttl").upcast_ref(),
-            ],
-        );
+        let brand = kit::row(9, &[kit::logo(26).upcast_ref(), kit::label("envault", "ttl").upcast_ref()]);
         brand.set_margin_start(12);
-        let header = adw::HeaderBar::builder()
-            .show_title(false)
-            .show_start_title_buttons(false)
-            .show_end_title_buttons(false)
-            .build();
+        let header = adw::HeaderBar::builder().show_title(false).show_start_title_buttons(false).show_end_title_buttons(false).build();
         header.pack_start(&brand);
         let sidebar = adw::ToolbarView::builder().content(&tabs).build();
         sidebar.add_top_bar(&header);
@@ -312,6 +276,7 @@ impl Main {
             return Err(Error::version_mismatch());
         };
         self.settings.load().await?;
+        self.settings_indicator.set_visible(self.settings.backup_is_stale());
         let is_same = *self.secrets.borrow() == secrets && *self.held.borrow() == held;
         if is_same && self.rows.borrow().is_some() {
             return Ok(());
@@ -320,6 +285,10 @@ impl Main {
         self.held.replace(held);
         self.fill(true);
         Ok(())
+    }
+
+    pub fn secret_count(&self) -> usize {
+        self.secrets.borrow().len()
     }
 
     pub fn held(&self, path: &str) -> Vec<Mapping> {
@@ -346,29 +315,22 @@ impl Main {
         };
         let page = if nodes.is_empty() { "nothing" } else { "list" };
         self.results.set_visible_child_name(page);
-        self.nothing.set_label(&if wanted.is_empty() {
-            "The vault holds no secrets".to_owned()
-        } else {
-            format!("No secret matches “{wanted}”")
-        });
+        self.nothing.set_label(&if wanted.is_empty() { "The vault holds no secrets".to_owned() } else { format!("No secret matches “{wanted}”") });
         let clear = self.nothing.next_sibling();
         clear.inspect(|clear| clear.set_visible(!wanted.is_empty()));
 
         let place = self.scroller.vadjustment();
         let top = place.value();
-        let rows = gtk::TreeListModel::new(store(&nodes), false, false, |item| {
-            match &node_of(item)?.kind {
-                Kind::Prefix { nodes, .. } => Some(store(nodes).upcast()),
-                Kind::Secret(_) => None,
-            }
+        let rows = gtk::TreeListModel::new(store(&nodes), false, false, |item| match &node_of(item)?.kind {
+            Kind::Prefix { nodes, .. } => Some(store(nodes).upcast()),
+            Kind::Secret(_) => None,
         });
         let mut position = 0;
         while let Some(row) = rows.row(position) {
             self.open_row(&row);
             position += 1;
         }
-        self.list
-            .set_model(Some(&gtk::NoSelection::new(Some(rows.clone()))));
+        self.list.set_model(Some(&gtk::NoSelection::new(Some(rows.clone()))));
         self.rows.replace(Some(rows));
         self.show_fold();
         if keep_place {
@@ -416,11 +378,7 @@ impl Main {
 
     fn show_fold(&self) {
         let is_open = self.app.closed.borrow().is_empty();
-        let (text, icon) = if is_open {
-            ("Collapse all", "pan-up-symbolic")
-        } else {
-            ("Expand all", "pan-down-symbolic")
-        };
+        let (text, icon) = if is_open { ("Collapse all", "pan-up-symbolic") } else { ("Expand all", "pan-down-symbolic") };
         if self.is_narrow.get() {
             self.fold.set_icon_name(icon);
         } else {
@@ -471,13 +429,9 @@ impl Main {
         // GTK's TreeExpander passes Tab to its child only when focus enters.
         let line = kit::row(6, &[expander.upcast_ref()]);
         match &node.kind {
-            Kind::Prefix { count, .. } => expander.set_child(Some(&kit::row(
-                9,
-                &[
-                    kit::label(&node.name, "pfx").upcast_ref(),
-                    kit::label(&count.to_string(), "n").upcast_ref(),
-                ],
-            ))),
+            Kind::Prefix { count, .. } => {
+                expander.set_child(Some(&kit::row(9, &[kit::label(&node.name, "pfx").upcast_ref(), kit::label(&count.to_string(), "n").upcast_ref()])))
+            }
             Kind::Secret(mode) => {
                 expander.set_hexpand(true);
                 expander.set_focusable(false);
@@ -490,11 +444,8 @@ impl Main {
                 // The name takes the width that is left, and the tooltip holds all of it.
                 name.set_ellipsize(pango::EllipsizeMode::Middle);
                 name.set_width_chars(8);
-                let state = if self.held(&node.path).is_empty() {
-                    kit::label(kit::mode_text(*mode), "mode")
-                } else {
-                    kit::label("Allowed until lock", "okw")
-                };
+                let state =
+                    if self.held(&node.path).is_empty() { kit::label(kit::mode_text(*mode), "mode") } else { kit::label("Allowed until lock", "okw") };
                 let ui = gtk::Builder::from_string(include_str!("../data/copy-actions.ui"));
                 let named = ui.object::<gtk::Button>("name").expect("name button");
                 named.set_child(Some(&name));
@@ -522,7 +473,7 @@ impl Main {
         let app = Rc::clone(&self.app);
         glib::spawn_future_local(async move {
             match value(&app, &path).await {
-                Ok(value) => app.copy(&value, &path),
+                Ok(value) => app.copy(&value),
                 Err(error) => app.toast(&kit::sentence(&error.message)),
             }
         });
@@ -530,10 +481,7 @@ impl Main {
 }
 
 pub async fn value(app: &Rc<App>, path: &str) -> Result<Secret> {
-    let show = |password| Request::Show {
-        name: path.to_owned(),
-        password,
-    };
+    let show = |password| Request::Show { name: path.to_owned(), password };
     match app.send(show).await? {
         Reply::Value(value) => Ok(value),
         _ => Err(Error::version_mismatch()),
@@ -546,9 +494,7 @@ fn parts(item: &glib::Object) -> Option<(gtk::ListItem, gtk::TreeListRow)> {
 }
 
 fn store(nodes: &[Rc<Node>]) -> gio::ListStore {
-    let items = nodes
-        .iter()
-        .map(|node| glib::BoxedAnyObject::new(Rc::clone(node)));
+    let items = nodes.iter().map(|node| glib::BoxedAnyObject::new(Rc::clone(node)));
     items.collect()
 }
 

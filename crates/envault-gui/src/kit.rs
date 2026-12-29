@@ -84,10 +84,7 @@ pub fn class<W: IsA<gtk::Widget>>(widget: W, classes: &str) -> W {
 }
 
 pub fn label(text: &str, classes: &str) -> gtk::Label {
-    class(
-        gtk::Label::builder().label(text).xalign(0.0).build(),
-        classes,
-    )
+    class(gtk::Label::builder().label(text).xalign(0.0).build(), classes)
 }
 
 /// Breaks long words instead of cutting them, and adds no hyphen that is not in the text.
@@ -133,17 +130,11 @@ impl Busy {
         let widget = row(6, &[spinner.upcast_ref(), label.upcast_ref()]);
         spinner.set_visible(false);
         label.set_visible(false);
-        Self {
-            widget,
-            spinner,
-            label,
-            controls: RefCell::default(),
-        }
+        Self { widget, spinner, label, controls: RefCell::default() }
     }
 
     pub fn controls(&self, widget: &impl IsA<gtk::Widget>) {
-        self.controls
-            .replace(Some(widget.as_ref().clone().upcast()));
+        self.controls.replace(Some(widget.as_ref().clone().upcast()));
     }
 
     pub async fn run<T>(&self, text: &str, task: impl std::future::Future<Output = T>) -> T {
@@ -174,10 +165,7 @@ pub fn button(text: &str, classes: &str) -> gtk::Button {
 }
 
 pub fn icon_button(icon: &str, name: &str) -> gtk::Button {
-    let button = gtk::Button::builder()
-        .icon_name(format!("{icon}-symbolic"))
-        .valign(gtk::Align::Center)
-        .build();
+    let button = gtk::Button::builder().icon_name(format!("{icon}-symbolic")).valign(gtk::Align::Center).build();
     set_name(&button, name);
     class(button, "flat")
 }
@@ -245,18 +233,11 @@ pub fn password_problem(error: &Error) -> String {
 pub fn sentence(text: &str) -> String {
     let mut quotes = ['“', '”'].into_iter().cycle();
     let quoted = |letter| {
-        if letter == '`' {
-            quotes.next()
-        } else {
-            Some(letter)
-        }
+        if letter == '`' { quotes.next() } else { Some(letter) }
     };
     let text: String = text.chars().filter_map(quoted).collect();
     let end = if text.ends_with('.') { "" } else { "." };
-    let starts_with_name = text
-        .split(' ')
-        .next()
-        .is_some_and(|word| word.contains('/'));
+    let starts_with_name = text.split(' ').next().is_some_and(|word| word.contains('/'));
     if starts_with_name {
         return format!("{text}{end}");
     }
@@ -269,6 +250,7 @@ pub fn alert(heading: &str, body: &str, response: &str) -> adw::AlertDialog {
     let alert = adw::AlertDialog::new(Some(heading), Some(body));
     alert.add_response("cancel", "Cancel");
     alert.add_response("ok", response);
+    alert.set_response_appearance("ok", adw::ResponseAppearance::Suggested);
     alert.set_default_response(Some("cancel"));
     alert.set_close_response("cancel");
     alert
@@ -283,11 +265,7 @@ pub fn fill_dialog(dialog: &adw::Dialog, body: &gtk::Box) {
     body.set_width_request(408);
     // A dialog with a fixed size would hide its buttons below a new problem line.
     dialog.set_follows_content_size(true);
-    let scroller = gtk::ScrolledWindow::builder()
-        .hscrollbar_policy(gtk::PolicyType::Never)
-        .propagate_natural_height(true)
-        .child(body)
-        .build();
+    let scroller = gtk::ScrolledWindow::builder().hscrollbar_policy(gtk::PolicyType::Never).propagate_natural_height(true).child(body).build();
     let view = adw::ToolbarView::builder().content(&scroller).build();
     view.add_top_bar(&adw::HeaderBar::builder().show_title(false).build());
     dialog.set_child(Some(&view));

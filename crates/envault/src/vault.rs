@@ -463,6 +463,7 @@ impl Vault {
                 })
                 .collect(),
         };
+        files::clear_backup_date()?;
         self.write(content, password)?;
         Ok(Reply::Done)
     }
@@ -681,17 +682,44 @@ impl Vault {
         })?;
         let kept_old = files::read_optional(&self.path)?.is_some();
         self.create_folder()?;
-        if kept_old {
-            let copy = files::sibling(&self.path, ".before-restore");
-            files::keep_copy(&self.path, &copy)
-                .map_err(|error| Error::file("keep the old vault as", &copy, error))?;
+        let recovery = if kept_old {
+            Some(files::keep_dated_copy(&self.path).map_err(|error| {
+                Error::file(
+                    "keep the previous vault as",
+                    &files::sibling(&self.path, ".before-restore-<date>.age"),
+                    error,
+                )
+            })?)
+        } else {
+            None
+        };
+        if let Err(error) = files::replace(&self.path, backup) {
+            let write_error = Error::file("write", &self.path, error);
+            if let Some(copy) = &recovery
+                && let Err(cleanup) = files::remove_if_present(copy)
+            {
+                return Err(Error::general(format!(
+                    "{}; cannot remove the unused recovery copy {}: {cleanup}",
+                    write_error.message,
+                    copy.display()
+                ))
+                .into());
+            }
+            return Err(write_error.into());
         }
-        files::replace(&self.path, backup)
-            .map_err(|error| Error::file("write", &self.path, error))?;
         self.open = None;
+        let warning = files::record_restore().err().map(|_| {
+            if files::clear_backup_date().is_ok() {
+                "The backup status could not be updated; the old backup marker was cleared.".to_owned()
+            } else {
+                "The backup status could not be updated; the old backup marker could not be cleared.".to_owned()
+            }
+        });
         Ok(Reply::Restored {
             secrets: content.secrets.len(),
-            kept_old,
+            kept_old: recovery.is_some(),
+            kept_path: recovery,
+            warning,
         })
     }
 
@@ -824,9 +852,20 @@ pub fn check_name(name: &str) -> Result<()> {
     if is_prefix(prefix) && dotenv::is_variable(variable) {
         return Ok(());
     }
-    Err(Error::needs_fix(format!(
-        "{name:?} is not a secret name. Use <prefix>/<NAME>, such as shop/STRIPE_KEY."
-    )))
+    let message = if variable.contains('-') {
+        let suggested = variable.replace('-', "_").to_ascii_uppercase();
+        let suggestion = if is_prefix(prefix) && dotenv::is_variable(&suggested) {
+            format!("{prefix}/{suggested}")
+        } else {
+            "acme/API_TOKEN".to_owned()
+        };
+        format!(
+            "{name:?} is not a secret name: hyphens are not allowed after the last slash. Use `{suggestion}`."
+        )
+    } else {
+        format!("{name:?} is not a secret name. Use <prefix>/<NAME>, such as shop/STRIPE_KEY.")
+    };
+    Err(Error::needs_fix(message))
 }
 
 pub fn check_prefix(prefix: &str) -> Result<()> {
@@ -859,9 +898,16 @@ pub fn check_value(value: &str) -> Result<()> {
     Ok(())
 }
 
-fn check_password(password: &str) -> Result<()> {
-    if password.is_empty() {
-        return Err(Error::needs_fix("the master password is empty"));
+pub fn check_password(password: &str) -> Result<()> {
+    if password == "maple-river-copper" {
+        return Err(Error::needs_fix(
+            "this published example is not a safe password",
+        ));
+    }
+    if password.chars().count() < 12 {
+        return Err(Error::needs_fix(
+            "the master password needs at least 12 characters",
+        ));
     }
     Ok(())
 }
