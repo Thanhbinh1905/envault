@@ -10,17 +10,19 @@ The [README](../README.md) covers the installation and the first run.
 | `run [-s <entry>]... -- <command>` | Runs a command with the secrets that `envault.toml` or `-s` names, after you allow it | In a dialog, if the vault is locked |
 | `approve` | Answers the open requests in a terminal | If the vault is locked |
 | `approve --list`, `approve --revoke <name>` | Prints the approvals in force with their secrets, or ends those that cover a secret | No |
-| `set <name> [--stdin]` | Stores a secret. In a terminal it asks for the prefix if the name has none | Only to replace a value |
+| `set <name> [--stdin]` | Stores a secret. In a terminal it asks for the prefix if the name has none | To create a vault or replace a value |
 | `list` | Prints names and ask modes, never values | No |
-| `status` | Prints the state of the daemon and the vault | No |
+| `status` | Prints daemon and vault state, and warns if an existing vault has no backup or its last backup is over 7 days old | No |
 | `unlock`, `lock` | Opens the vault, or wipes it from memory | `unlock` |
 | `show <name>` | Prints a value | Yes |
 | `remove <name>` | Deletes a secret | Yes |
 | `mode <name>... <never\|once\|always>` | Stores when a command needs your approval to use the secret | Yes |
 | `password` | Changes the master password | Yes |
 | `config [<key> <value>]` | Shows the settings or changes `auto-lock`, `approval`, `gui-sign-out` or `popup`. `config --help` lists the values | To change |
-| `backup <file>` | Copies the encrypted vault to a new file | No |
-| `restore <file>` | Replaces the vault, keeps the old one as `vault.age.before-restore` | That of the backup |
+| `backup <file>` | Copies the encrypted vault to a new file and records the backup time | No |
+| `restore <file>` | Replaces the vault and keeps the old one as `vault.age.before-restore`; refuses if that recovery file already exists | That of the backup |
+
+New master passwords need at least 12 characters. Use unrelated words, such as `maple-river-copper`.
 
 On a locked vault, these commands first ask for the password, except `run`, `approve --list`, `approve --revoke`, `status`, `lock`, `backup` and `restore`. Without a terminal they fail instead.
 
@@ -50,7 +52,7 @@ They print [TOON](https://toonformat.dev) with the next step, never ask in the t
 
 ## Secret names
 
-A name is `<prefix>/<NAME>`. The prefix can have several levels, as in `acme/prod/COOKIE`. A name without a prefix means `default/<NAME>`:
+A name is `<prefix>/<NAME>`. The prefix can have several levels, as in `acme/prod/COOKIE`. The part after the last slash must be an environment variable name, so use underscores instead of hyphens: `acme/API_TOKEN`, not `acme/api-token`. A name without a prefix means `default/<NAME>`:
 
 ```console
 $ envault set COOKIE
@@ -91,9 +93,13 @@ The dialogs show the secrets, the folder and the command, in that order. `COOKIE
 
 ## App
 
-The app lists the secrets as a tree. It adds, shows, changes and deletes them, copies their names and values, and changes their ask modes, the settings and the master password. A click on a secret's name in the list, or Ctrl+C on its row, copies the name, such as `acme/API_TOKEN`.
+The app lists secrets as a tree. It adds, shows, changes, and deletes them. It also copies names and values, changes ask modes, and updates settings and the master password.
+
+A click on a secret's name in the list, or Ctrl+C on its row, copies the name, such as `acme/API_TOKEN`. The app clears a copied value after 30 seconds only if the clipboard still matches it.
 
 Signing in takes the master password, also when the vault is unlocked. The app signs out when the vault or the screen locks, and after 15 minutes without use of its window. `envault config gui-sign-out` changes this time to 5 or 60 minutes, or to `lock` for no time limit. Signing out does not lock the vault, and an open window does not keep the vault from locking. If the vault locks while you edit a secret, the edit is still there after you sign in again.
+
+Settings also let you back up and restore the vault. The page warns when no local backup exists or the last backup is over 7 days old, whether or not a server is connected.
 
 The window and the popup are dark when your desktop is. To choose for yourself, set Appearance on the settings page to Light or Dark.
 
@@ -149,10 +155,11 @@ Ask modes and settings are back at their defaults. Set them again with `envault 
 Nothing opens `vault.age` without its password. You can:
 
 - Try the passwords that you may have used, with `envault unlock`.
-- Restore a backup whose password you remember, or the vault that your last restore replaced:
+- Restore a backup whose password you remember, or the vault that your last restore replaced. If `vault.age.before-restore` exists, move it first; another restore will be refused.
 
   ```sh
-  envault restore ~/.local/share/envault/vault.age.before-restore
+  mv -i ~/.local/share/envault/vault.age.before-restore ~/vault.age.before-restore
+  envault restore ~/vault.age.before-restore
   ```
 
 - Start over. Move the vault away, then import your `.env` files, or store new keys from each provider with `envault set`:
