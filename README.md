@@ -36,7 +36,19 @@ curl -fsSL https://raw.githubusercontent.com/Thanhbinh1905/envault/main/install.
 export PATH="$HOME/.local/bin:$PATH"
 ```
 
-The script installs the app by default. Use `--headless` to leave it out. Use `--remove` to remove the script install while keeping the vault. After removal, sign in through the app or run `envault import`, `envault set`, or `envault restore` to set up the daemon again. To update a script install, run the `curl` line again. See [what the installer changes](docs/reference.md#what-the-installer-does).
+The script installs the app by default. To install or update without the app, run:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/Thanhbinh1905/envault/main/install.sh | sh -s -- --headless
+```
+
+To remove a script install and keep the vault, run:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/Thanhbinh1905/envault/main/install.sh | sh -s -- --remove
+```
+
+To update an app install, run the default `curl` command above again. After removal, sign in through the app or run `envault import`, `envault set`, or `envault restore` to set up the daemon again. See [what the installer changes](docs/reference.md#what-the-installer-does).
 
 ## First run
 

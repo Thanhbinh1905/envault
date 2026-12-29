@@ -98,7 +98,6 @@ install_skill() {
 remove_install() {
   systemctl --user stop envault.service >/dev/null 2>&1 || true
   systemctl --user disable --now envault.socket >/dev/null 2>&1 || true
-  systemctl --user daemon-reload >/dev/null 2>&1 || true
   rm -f "$HOME/.config/systemd/user/envault.service" \
     "$HOME/.config/systemd/user/envault.socket" \
     "$HOME/.config/systemd/user/sockets.target.wants/envault.socket" \
@@ -108,6 +107,7 @@ remove_install() {
     "$HOME/.config/autostart/$id.desktop" \
     "$HOME/.claude/skills/envault/SKILL.md" \
     "$HOME/.agents/skills/envault/SKILL.md"
+  systemctl --user daemon-reload >/dev/null 2>&1 || true
   echo 'Removed the script install. The vault was kept.'
 }
 
