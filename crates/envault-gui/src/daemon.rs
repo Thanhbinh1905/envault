@@ -70,6 +70,10 @@ pub async fn last_backup_unix() -> Result<Option<u64>> {
     blocking(files::last_backup_unix).await
 }
 
+pub async fn was_restored_from_backup() -> Result<bool> {
+    blocking(files::was_restored_from_backup).await
+}
+
 pub async fn recovery_copies() -> Result<Vec<PathBuf>> {
     blocking(|| {
         let vault = files::vault_path()?;

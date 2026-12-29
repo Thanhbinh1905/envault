@@ -250,6 +250,7 @@ pub fn alert(heading: &str, body: &str, response: &str) -> adw::AlertDialog {
     let alert = adw::AlertDialog::new(Some(heading), Some(body));
     alert.add_response("cancel", "Cancel");
     alert.add_response("ok", response);
+    alert.set_response_appearance("ok", adw::ResponseAppearance::Suggested);
     alert.set_default_response(Some("cancel"));
     alert.set_close_response("cancel");
     alert

@@ -438,6 +438,20 @@ fn backup_age_resets_for_new_and_restored_vaults() {
         status.contains("last backup is older than 7 days"),
         "{status}"
     );
+    let marker = lab.home.join(".local/share/envault/last-backup");
+    assert_eq!(fs::read_to_string(&marker).unwrap().trim(), "restored");
+    lab.succeeds("backup current.age", &[]);
+    assert!(
+        fs::read_to_string(&marker)
+            .unwrap()
+            .trim()
+            .parse::<u64>()
+            .is_ok()
+    );
+    assert!(
+        !lab.succeeds("status", &[])
+            .contains("last backup is older than 7 days")
+    );
     assert!(
         lab.succeeds("show shop/OLD", &["copper-river-maple"])
             .contains("old")

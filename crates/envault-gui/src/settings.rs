@@ -225,13 +225,12 @@ impl Page {
 
     pub async fn load(&self) -> Result<()> {
         let saved = daemon::last_backup_unix().await?;
+        let restored = daemon::was_restored_from_backup().await?;
         let stale = daemon::backup_is_old().await?;
         self.backup_stale.set(stale);
         let text = match saved {
             Some(saved) => {
-                let date = glib::DateTime::from_unix_local(saved as i64)
-                    .and_then(|date| date.format("%-d %b"))
-                    .map_or_else(|_| "unknown date".to_owned(), |date| date.to_string());
+                let date = glib::DateTime::from_unix_local(saved as i64).map_or_else(|_| "unknown date".to_owned(), |date| date_text(&date));
                 let days = backup_days_ago(saved);
                 let age = match days {
                     0 => "today".to_owned(),
@@ -240,7 +239,7 @@ impl Page {
                 };
                 format!("Last backup {date}, {age}")
             }
-            None if self.app.was_restored() => "Restored from a backup".to_owned(),
+            None if restored => "Restored from a backup".to_owned(),
             None => "No backup yet".to_owned(),
         };
         self.backup_status.set_label(&text);
@@ -321,7 +320,6 @@ fn backup_vault(app: &Rc<App>) {
         match daemon::backup(path.clone()).await {
             Ok(()) => {
                 let name = path.file_name().map_or_else(|| path.display().to_string(), |name| name.to_string_lossy().into_owned());
-                app.backup_created();
                 app.toast(&format!("{} {name}", if replacing { "Replaced" } else { "Backed up" }));
                 app.reload();
             }
@@ -425,6 +423,15 @@ fn dialog_cancelled(error: &glib::Error) -> bool {
     error.matches(gtk::DialogError::Dismissed) || error.matches(gtk::DialogError::Cancelled) || error.matches(gtk::gio::IOErrorEnum::Cancelled)
 }
 
+fn date_text(date: &glib::DateTime) -> String {
+    const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+    format!("{} {} {}", date.day_of_month(), MONTHS[(date.month() - 1) as usize], date.year())
+}
+
+fn date_time_text(date: &glib::DateTime) -> String {
+    format!("{}, {:02}:{:02}:{:02}", date_text(date), date.hour(), date.minute(), date.second())
+}
+
 fn backup_days_ago(saved: u64) -> i64 {
     let Ok(saved) = glib::DateTime::from_unix_local(saved as i64) else { return 0 };
     let Ok(today) = glib::DateTime::now_local() else { return 0 };
@@ -441,10 +448,19 @@ fn recovery_date(path: &std::path::Path) -> String {
     else {
         return file_date(path);
     };
-    let (Some(date), Some(hour), Some(minute), Some(second)) = (stamp.get(..10), stamp.get(11..13), stamp.get(13..15), stamp.get(15..17)) else {
+    let number = |value: Option<&str>| value.and_then(|value| value.parse::<i32>().ok());
+    let (Some(year), Some(month), Some(day), Some(hour), Some(minute), Some(second)) = (
+        number(stamp.get(..4)),
+        number(stamp.get(5..7)),
+        number(stamp.get(8..10)),
+        number(stamp.get(11..13)),
+        number(stamp.get(13..15)),
+        number(stamp.get(15..17)),
+    ) else {
         return file_date(path);
     };
-    format!("{date} {hour}:{minute}:{second}")
+    let date = glib::DateTime::from_local(year, month, day, hour, minute, f64::from(second));
+    date.map_or_else(|_| file_date(path), |date| date_time_text(&date))
 }
 
 fn file_date(path: &std::path::Path) -> String {
@@ -454,8 +470,7 @@ fn file_date(path: &std::path::Path) -> String {
         .and_then(|modified| modified.duration_since(std::time::UNIX_EPOCH).ok())
         .and_then(|duration| i64::try_from(duration.as_secs()).ok())
         .and_then(|seconds| glib::DateTime::from_unix_local(seconds).ok())
-        .and_then(|date| date.format("%-d %b %Y, %H:%M").ok())
-        .map_or_else(|| "Date unavailable".to_owned(), |date| date.to_string())
+        .map_or_else(|| "Date unavailable".to_owned(), |date| date_time_text(&date))
 }
 
 fn restore_dialog(app: &Rc<App>, path: std::path::PathBuf, no_vault: bool) {
@@ -598,6 +613,7 @@ fn show_hint(app: &Rc<App>, hint: &str) {
     alert.set_extra_child(Some(&text));
     alert.add_response("close", "Close");
     alert.add_response("copy", "Copy command");
+    alert.set_response_appearance("copy", adw::ResponseAppearance::Suggested);
     alert.set_close_response("close");
     let this = Rc::clone(app);
     alert.connect_response(Some("copy"), move |_, _| {

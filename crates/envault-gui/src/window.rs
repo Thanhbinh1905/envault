@@ -45,7 +45,7 @@ pub struct Main {
 impl Main {
     pub fn new(app: &Rc<App>) -> Rc<Self> {
         let split =
-            adw::OverlaySplitView::builder().show_sidebar(false).min_sidebar_width(190.0).max_sidebar_width(210.0).sidebar_width_fraction(0.22).build();
+            adw::OverlaySplitView::builder().show_sidebar(false).min_sidebar_width(186.0).max_sidebar_width(210.0).sidebar_width_fraction(0.22).build();
         let search = gtk::Entry::builder()
             .placeholder_text("Search")
             .primary_icon_name("edit-find-symbolic")
@@ -157,6 +157,7 @@ impl Main {
         let toggle = kit::icon_button("sidebar-show", "Show the sidebar");
         let mark = kit::label("!", "backup-mark header-mark");
         mark.set_visible(false);
+        mark.set_can_target(false);
         mark.set_halign(gtk::Align::End);
         mark.set_valign(gtk::Align::Start);
         mark.set_margin_top(3);

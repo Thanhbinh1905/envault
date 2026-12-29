@@ -44,7 +44,6 @@ pub struct App {
     /// Says on the sign-in screen why the User must sign in again.
     heading: RefCell<Option<gtk::Label>>,
     restore_notice: RefCell<Option<String>>,
-    restored_from_backup: Cell<bool>,
     /// The prefixes that the User closed in the tree.
     pub closed: RefCell<BTreeSet<String>>,
     has_tray: Arc<AtomicBool>,
@@ -76,7 +75,6 @@ impl App {
             kept: RefCell::default(),
             heading: RefCell::default(),
             restore_notice: RefCell::default(),
-            restored_from_backup: Cell::default(),
             closed: RefCell::default(),
             has_tray: tray::start(),
         });
@@ -385,7 +383,6 @@ impl App {
     }
 
     pub fn restored_backup(self: &Rc<Self>, notice: String) {
-        self.restored_from_backup.set(true);
         self.kept.take();
         self.password.take();
         self.main.take();
@@ -400,14 +397,6 @@ impl App {
 
     pub fn restore_notice(&self) -> Option<String> {
         self.restore_notice.borrow().clone()
-    }
-
-    pub fn was_restored(&self) -> bool {
-        self.restored_from_backup.get()
-    }
-
-    pub fn backup_created(&self) {
-        self.restored_from_backup.set(false);
     }
 
     pub fn secret_count(&self) -> Option<usize> {

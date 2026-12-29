@@ -41,13 +41,34 @@ pub fn vault_path() -> Result<PathBuf> {
     Ok(home()?.join(DATA_DIR).join("vault.age"))
 }
 
+fn backup_marker() -> Result<PathBuf> {
+    Ok(home()?.join(DATA_DIR).join("last-backup"))
+}
+
 pub fn last_backup_unix() -> Result<Option<u64>> {
-    let marker = home()?.join(DATA_DIR).join("last-backup");
+    let marker = backup_marker()?;
     match fs::read_to_string(marker) {
         Ok(value) => Ok(value.trim().parse().ok()),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
         Err(error) => Err(Error::general(format!("cannot read backup date: {error}"))),
     }
+}
+
+pub fn was_restored_from_backup() -> Result<bool> {
+    let marker = backup_marker()?;
+    match fs::read_to_string(marker) {
+        Ok(value) => Ok(value.trim() == "restored"),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(Error::general(format!(
+            "cannot read backup status: {error}"
+        ))),
+    }
+}
+
+pub fn record_restore() -> Result<()> {
+    let marker = backup_marker()?;
+    create_private_dir(marker.parent().expect("backup marker has a parent"))?;
+    replace(&marker, b"restored\n").map_err(|error| Error::file("write", &marker, error))
 }
 
 pub fn backup_is_old() -> Result<bool> {
@@ -62,12 +83,12 @@ pub fn backup_is_old() -> Result<bool> {
 }
 
 pub(crate) fn clear_backup_date() -> Result<()> {
-    let path = home()?.join(DATA_DIR).join("last-backup");
+    let path = backup_marker()?;
     remove_if_present(&path).map_err(|error| Error::file("clear", &path, error))
 }
 
 pub fn record_backup() -> Result<()> {
-    let path = home()?.join(DATA_DIR).join("last-backup");
+    let path = backup_marker()?;
     create_private_dir(path.parent().expect("backup marker has a parent"))?;
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)

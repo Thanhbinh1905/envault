@@ -77,8 +77,12 @@ dialog.sec headerbar { background: none; min-height: 40px; }
 .held { border-top: 1px solid @ev_line; border-bottom: 1px solid @ev_line; min-height: 48px; }
 .modes button { background: none; border-radius: 0; min-height: 32px; padding: 0; color: @ev_dim; border-bottom: 1px solid @ev_edge; font-weight: 500; }
 .modes button:checked { color: @ev_ink; font-weight: 700; border-bottom: 3px solid @ev_calm; }
-dialog.alert button { min-height: 36px; background: none; color: @ev_ink; }
-dialog.alert button.destructive-action { background: @ev_hotb; color: #ffffff; font-weight: 700; }
+dialog.alert button { min-height: 36px; background: none; border: 1px solid @ev_edge; color: @ev_ink; }
+dialog.alert button:hover { background: alpha(@ev_ink, 0.08); }
+dialog.alert button.suggested-action { background: @ev_calmb; border-color: @ev_calmb; color: @ev_calmf; font-weight: 700; }
+dialog.alert button.suggested-action:hover { background: mix(@ev_calmb, @ev_ink, 0.16); border-color: mix(@ev_calmb, @ev_ink, 0.16); }
+dialog.alert button.destructive-action { background: @ev_hotb; border-color: @ev_hotb; color: #ffffff; font-weight: 700; }
+dialog.alert button.destructive-action:hover { background: mix(@ev_hotb, @ev_ink, 0.16); border-color: mix(@ev_hotb, @ev_ink, 0.16); }
 dialog.alert .heading-bin label { font-family: "Gentium", "Gentium Basic", "Gentium Plus", serif; }
 .ev toast { background: @ev_raise; color: @ev_ink; border: 1px solid @ev_edge; border-radius: 3px; }
 .signin { min-width: 330px; }

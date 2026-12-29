@@ -708,7 +708,7 @@ impl Vault {
             return Err(write_error.into());
         }
         self.open = None;
-        files::clear_backup_date().map_err(|error| {
+        files::record_restore().map_err(|error| {
             Error::general(format!("the vault was restored, but {}", error.message))
         })?;
         Ok(Reply::Restored {
