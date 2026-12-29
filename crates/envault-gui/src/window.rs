@@ -1,9 +1,6 @@
 //! The main view: the sidebar, the list of secrets and the settings.
 
-use std::{
-    cell::{Cell, RefCell},
-    rc::Rc,
-};
+use std::{cell::RefCell, rc::Rc};
 
 use adw::prelude::*;
 use envault::{
@@ -39,7 +36,6 @@ pub struct Main {
     secrets: RefCell<Vec<(String, Mode)>>,
     held: RefCell<Vec<Mapping>>,
     rows: RefCell<Option<gtk::TreeListModel>>,
-    is_narrow: Cell<bool>,
 }
 
 impl Main {
@@ -63,7 +59,7 @@ impl Main {
             split,
             pages: gtk::Stack::new(),
             search: kit::class(search, "search"),
-            fold: kit::button("", "flat quiet"),
+            fold: kit::class(kit::icon_button("pan-up", "Collapse all"), "header-action"),
             list,
             scroller,
             results: gtk::Stack::new(),
@@ -78,7 +74,6 @@ impl Main {
             secrets: RefCell::default(),
             held: RefCell::default(),
             rows: RefCell::default(),
-            is_narrow: Cell::new(false),
         });
         main.build();
         main
@@ -174,13 +169,13 @@ impl Main {
             let verb = if split.shows_sidebar() { "Hide" } else { "Show" };
             kit::set_name(&button, &format!("{verb} the sidebar"));
         });
-        let lock = kit::icon_button("system-lock-screen", "Lock the vault");
+        let lock = kit::class(kit::icon_button("system-lock-screen", "Lock the vault"), "header-action");
         let app = Rc::clone(&self.app);
         lock.connect_clicked(move |_| {
             let app = Rc::clone(&app);
             glib::spawn_future_local(async move { app.lock().await });
         });
-        let add = kit::button("Add secret", "primary");
+        let add = kit::class(kit::icon_button("list-add", "Add secret"), "primary header-action");
         let app = Rc::clone(&self.app);
         add.connect_clicked(move |_| Dialog::add(&app));
         let main = Rc::downgrade(self);
@@ -214,18 +209,7 @@ impl Main {
         let limit = adw::BreakpointCondition::new_length(adw::BreakpointConditionLengthType::MaxWidth, 640.0, adw::LengthUnit::Px);
         let narrow = adw::Breakpoint::new(limit);
         narrow.add_setter(&self.split, "collapsed", Some(&true.to_value()));
-        narrow.add_setter(&add, "label", Some(&"Add".to_value()));
         narrow.add_setter(&self.search, "width-request", Some(&90.to_value()));
-        for (is_narrow, signal) in [(true, "apply"), (false, "unapply")] {
-            let main = Rc::downgrade(self);
-            narrow.connect_local(signal, false, move |_| {
-                if let Some(main) = main.upgrade() {
-                    main.is_narrow.set(is_narrow);
-                    main.show_fold();
-                }
-                None
-            });
-        }
         self.bin.add_breakpoint(narrow);
         header
     }
@@ -379,11 +363,7 @@ impl Main {
     fn show_fold(&self) {
         let is_open = self.app.closed.borrow().is_empty();
         let (text, icon) = if is_open { ("Collapse all", "pan-up-symbolic") } else { ("Expand all", "pan-down-symbolic") };
-        if self.is_narrow.get() {
-            self.fold.set_icon_name(icon);
-        } else {
-            self.fold.set_label(text);
-        }
+        self.fold.set_icon_name(icon);
         kit::set_name(&self.fold, text);
         let is_tree = self.search.text().trim().is_empty() && !self.secrets.borrow().is_empty();
         let is_list = self.pages.visible_child_name().as_deref() == Some("Secrets");

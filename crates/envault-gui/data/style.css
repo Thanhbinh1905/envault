@@ -21,6 +21,10 @@ window.ev { background: @ev_bg; color: @ev_ink; font-family: "Adwaita Sans", san
 .ev headerbar button.image-button:focus-visible { outline-offset: -2px; }
 .ev button.link { background: none; color: @ev_calm; font-weight: 600; padding: 0 6px; min-height: 26px; text-decoration: underline; }
 .ev button.primary { background: @ev_calmb; color: @ev_calmf; font-weight: 700; min-height: 34px; padding: 0 18px; }
+.ev headerbar button.header-action { min-width: 34px; min-height: 34px; padding: 0; }
+.ev headerbar button.primary.header-action { background: @ev_calmb; color: @ev_calmf; }
+.ev headerbar button.primary.header-action:hover { background: mix(@ev_calmb, @ev_ink, 0.16); color: @ev_calmf; }
+.ev headerbar button.primary.header-action:focus-visible { outline-color: @ev_ink; outline-offset: 2px; }
 .ev button.primary:hover { background: mix(@ev_calmb, @ev_ink, 0.16); }
 .ev button.primary:disabled, .ev button.primary:disabled label { background: @ev_line; color: @ev_dim; opacity: 1; filter: none; }
 .ev button.ghost { background: none; border: 1px solid @ev_edge; color: @ev_ink; font-weight: 600; min-height: 32px; padding: 0 16px; }
