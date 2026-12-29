@@ -52,7 +52,7 @@ Version: $version
 Section: utils
 Priority: optional
 Architecture: amd64
-Depends: git, curl, zenity, pinentry-gnome3, libgtk-4-1, libadwaita-1-0
+Depends: libc6 (>= 2.39), git, curl, zenity, pinentry-gnome3, libgtk-4-1 (>= 4.14), libadwaita-1-0 (>= 1.5)
 Maintainer: envault maintainers
 Description: encrypted secret vault and desktop app
  Store secrets in an encrypted vault and approve their use by commands.

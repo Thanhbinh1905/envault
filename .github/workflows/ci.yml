@@ -69,6 +69,20 @@ jobs:
           sh -s -- --remove < install.sh
           test ! -e "$HOME/.local/bin/envault"
           test -f "$HOME/.local/share/envault/vault.age"
+      - name: default install falls back when the app cannot run
+        run: |
+          fake="$RUNNER_TEMP/fake-gui"
+          mkdir -p "$fake" "$RUNNER_TEMP/fallback"
+          printf '%s\n' '#!/bin/sh' 'exit 1' > "$fake/envault-gui"
+          chmod 0755 "$fake/envault-gui"
+          cp crates/envault-gui/data/io.github.thanhbinh1905.envault.desktop "$fake/"
+          cp crates/envault-gui/data/io.github.thanhbinh1905.envault.png "$fake/"
+          tar -czf dist/envault-gui-x86_64-linux.tar.gz -C "$fake" envault-gui io.github.thanhbinh1905.envault.desktop io.github.thanhbinh1905.envault.png
+          (cd dist && sha256sum envault-gui-x86_64-linux.tar.gz > envault-gui-x86_64-linux.tar.gz.sha256)
+          HOME="$RUNNER_TEMP/fallback" ENVAULT_RELEASE_BASE="file://$PWD/dist" sh < install.sh > "$RUNNER_TEMP/fallback.log" 2>&1
+          grep -F 'Use --headless to choose this on later installs.' "$RUNNER_TEMP/fallback.log"
+          test -x "$RUNNER_TEMP/fallback/.local/bin/envault"
+          test ! -e "$RUNNER_TEMP/fallback/.local/bin/envault-gui"
   installer:
     runs-on: ubuntu-24.04
     steps:
@@ -84,4 +98,4 @@ jobs:
           ENVAULT_RELEASE_BASE="file://$PWD/dist" sh < install.sh
           "$HOME/.local/bin/envault" --version
           test -f "$HOME/.claude/skills/envault/SKILL.md"
-          test ! -e "$HOME/.local/bin/envault-gui"
+          "$HOME/.local/bin/envault-gui" --version

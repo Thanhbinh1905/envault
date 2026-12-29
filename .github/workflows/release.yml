@@ -53,7 +53,7 @@ jobs:
             --event push --commit "$(git rev-parse HEAD)" --status success --json databaseId --jq length)
           test "$passed" -gt 0
       - uses: dtolnay/rust-toolchain@stable
-      - run: scripts/package.sh
+      - run: scripts/package.sh envault
       - uses: actions/download-artifact@v4
         with:
           name: gui

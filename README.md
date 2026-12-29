@@ -66,7 +66,7 @@ To change it, run `envault mode envault-demo/DEMO_KEY once`. In every mode, `run
 
 ## App
 
-The app shows your secrets in a window and adds a tray icon. It needs GTK 4.14 and libadwaita 1.5, which Ubuntu 24.04 has:
+The app shows your secrets in a window and adds a tray icon. It needs GTK 4.14 and libadwaita 1.5, which Ubuntu 24.04 has.
 
 The `.deb` installs the app and adds envault to your applications menu. For a script install, the app is included by default.
 

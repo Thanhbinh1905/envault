@@ -24,6 +24,9 @@ USAGE
 
 fail() {
   echo "envault installer: $*" >&2
+  case ${archive:-} in
+    envault-gui-*) echo 'Use --headless to install only the core.' >&2 ;;
+  esac
   exit 1
 }
 
@@ -55,11 +58,7 @@ fetch_gui() {
   fetch envault-gui
   "$temp/envault-gui" --version >/dev/null 2>"$temp/error" && return
   cat "$temp/error" >&2
-  how='install GTK 4.14 and libadwaita 1.5 or newer versions'
-  if command -v apt-get >/dev/null 2>&1; then
-    how='run: sudo apt install libgtk-4-1 libadwaita-1-0'
-  fi
-  fail "the app does not run on this system. Nothing was changed. First $how"
+  return 1
 }
 
 # Replaces the file $2 in one step, also while it runs.
@@ -97,6 +96,7 @@ install_skill() {
 }
 
 remove_install() {
+  systemctl --user stop envault.service >/dev/null 2>&1 || true
   systemctl --user disable --now envault.socket >/dev/null 2>&1 || true
   systemctl --user daemon-reload >/dev/null 2>&1 || true
   rm -f "$HOME/.config/systemd/user/envault.service" \
@@ -145,8 +145,17 @@ main() {
   gui=$HOME/.local/bin/envault-gui
   had_gui=
   if [ -e "$gui" ]; then had_gui=yes; fi
+  install_app=
   fetch envault
-  if [ "${1:-}" != --headless ]; then fetch_gui; fi
+  if [ "${1:-}" != --headless ]; then
+    if fetch_gui; then
+      install_app=yes
+    elif [ -n "$had_gui" ] || [ "${1:-}" = --gui ]; then
+      fail 'the app could not run.'
+    else
+      echo 'The app cannot run here, so only the core will be installed. Use --headless to choose this on later installs.'
+    fi
+  fi
   installed=$("$temp/envault" --version) || fail 'the program does not run on this system'
 
   program=$HOME/.local/bin/envault
@@ -165,7 +174,7 @@ main() {
     echo 'systemd did not start the socket. The first `envault import` in a desktop session does it.'
   fi
 
-  if [ "${1:-}" = --headless ]; then
+  if [ -z "$install_app" ]; then
     rm -f "$gui" "$HOME/.local/share/applications/$id.desktop" \
       "$HOME/.local/share/icons/hicolor/256x256/apps/$id.png" \
       "$HOME/.config/autostart/$id.desktop"
