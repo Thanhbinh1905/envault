@@ -9,8 +9,8 @@ case $package in
     id=io.github.thanhbinh1905.envault
     set -- -C "$PWD/crates/envault-gui/data" "$id.desktop" "$id.png"
     ;;
-  all|deb) set -- ;;
-  *) echo 'usage: package.sh [all|deb|envault|envault-gui]' >&2 && exit 2 ;;
+  all) set -- ;;
+  *) echo 'usage: package.sh [all|envault|envault-gui]' >&2 && exit 2 ;;
 esac
 
 build_archive() {
