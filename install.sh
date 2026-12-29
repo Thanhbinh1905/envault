@@ -51,7 +51,7 @@ fetch() {
   archive=$1-x86_64-linux.tar.gz
   download
   (cd "$temp" && sha256sum --check --status "$archive.sha256") || fail 'the download is damaged'
-  tar -xzf "$temp/$archive" -C "$temp"
+  tar -xzf "$temp/$archive" -C "$temp" || fail 'cannot unpack the download'
 }
 
 fetch_gui() {

@@ -136,6 +136,6 @@ The app also needs `libgtk-4-dev` and `libadwaita-1-dev`. `scripts/package.sh` b
 
 ## Releases
 
-`scripts/package.sh` builds the core and app archives, their checksums, and `dist/envault.deb`. The `.deb` installs both programs, the app icon and menu entry, and the script used to remove an older script install. CI installs it in a clean Ubuntu 24.04 container and checks script installs. `install.sh` installs the app by default, or only the core with `--headless`; `--remove` removes the script-installed files without touching the vault.
+`scripts/package.sh` builds the core and app archives, their checksums, and `dist/envault.deb`. The `.deb` installs both programs, the app icon and menu entry, the script used to remove an older script install, and the agent skill under `/usr/share/envault`. CI installs it in a clean Ubuntu 24.04 container and checks script installs. `install.sh` installs the app by default, or only the core with `--headless`; `--remove` removes the script-installed files without touching the vault.
 
 To publish a release, set `version` in `Cargo.toml` and merge it. When CI on `main` has passed, push the tag `v<version>` for that commit. The [release workflow](../.github/workflows/release.yml) builds the archives and publishes them.

@@ -41,6 +41,7 @@ install -m 0755 "${CARGO_TARGET_DIR:-$PWD/target}/release/envault-gui" "$root/us
 install -m 0644 "crates/envault-gui/data/$id.desktop" "$root/usr/share/applications/$id.desktop"
 install -m 0644 "crates/envault-gui/data/$id.png" "$root/usr/share/icons/hicolor/256x256/apps/$id.png"
 install -m 0755 install.sh "$root/usr/share/envault/install.sh"
+install -m 0644 skills/envault/SKILL.md "$root/usr/share/envault/SKILL.md"
 cat >"$root/DEBIAN/control" <<CONTROL
 Package: envault
 Version: $version

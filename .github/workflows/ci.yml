@@ -45,6 +45,7 @@ jobs:
             : > /home/example/.local/share/envault/vault.age
             apt-get install -y --no-install-recommends /dist/envault.deb >/tmp/install.log 2>&1 || { cat /tmp/install.log; exit 1; }
             grep -F "As the account that installed it, run sh /usr/share/envault/install.sh --remove so the packaged commands can take precedence." /tmp/install.log
+            test -f /usr/share/envault/SKILL.md
             envault --version
             envault-gui --version
             HOME=/home/example sh /usr/share/envault/install.sh --remove
@@ -69,6 +70,15 @@ jobs:
           sh -s -- --remove < install.sh
           test ! -e "$HOME/.local/bin/envault"
           test -f "$HOME/.local/share/envault/vault.age"
+      - name: a broken app archive fails with a headless hint
+        run: |
+          printf 'not an archive' > dist/envault-gui-x86_64-linux.tar.gz
+          (cd dist && sha256sum envault-gui-x86_64-linux.tar.gz > envault-gui-x86_64-linux.tar.gz.sha256)
+          mkdir -p "$RUNNER_TEMP/broken-archive"
+          if HOME="$RUNNER_TEMP/broken-archive" ENVAULT_RELEASE_BASE="file://$PWD/dist" sh < install.sh > "$RUNNER_TEMP/broken-archive.log" 2>&1; then exit 1; fi
+          grep -F 'cannot unpack the download' "$RUNNER_TEMP/broken-archive.log"
+          grep -F 'Use --headless to install only the core.' "$RUNNER_TEMP/broken-archive.log"
+          test ! -e "$RUNNER_TEMP/broken-archive/.local/bin/envault"
       - name: default install falls back when the app cannot run
         run: |
           fake="$RUNNER_TEMP/fake-gui"

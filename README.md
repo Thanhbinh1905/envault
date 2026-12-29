@@ -28,14 +28,15 @@ Download `envault.deb` from the [latest release](https://github.com/Thanhbinh190
 sudo apt install ./envault.deb
 ```
 
-To install from source or on another supported Linux desktop, use the script:
+To install on another supported Linux desktop, use the script. It requires `curl`. On Ubuntu, install `curl` first:
 
 ```sh
+sudo apt install curl
 curl -fsSL https://raw.githubusercontent.com/Thanhbinh1905/envault/main/install.sh | sh
 export PATH="$HOME/.local/bin:$PATH"
 ```
 
-The script installs the app by default. Use `--headless` to leave the app out, or `--remove` to remove the script install while keeping the vault. To update a script install, run the `curl` line again. The reference lists [what the installer changes](docs/reference.md#what-the-installer-does).
+The script installs the app by default. Use `--headless` to leave it out. Use `--remove` to remove the script install while keeping the vault. To update a script install, run the `curl` line again. See [what the installer changes](docs/reference.md#what-the-installer-does).
 
 ## First run
 
@@ -78,7 +79,14 @@ Open envault from your applications menu, or run `envault-gui`.
 
 ## Agents
 
-Agents use `envault axi run`, which follows the same ask modes. If you use Claude Code or Codex, the installer adds a [skill](skills/envault/SKILL.md) that teaches them this.
+Agents use `envault axi run`, which follows the same ask modes. The script installer adds a [skill](skills/envault/SKILL.md) for Claude Code and Codex. The `.deb` installs the skill at `/usr/share/envault/SKILL.md` without writing to a home folder. To add it for the current user:
+
+```sh
+skill_dir="$HOME/.agents/skills"
+if [ -d "$HOME/.claude" ]; then skill_dir="$HOME/.claude/skills"; fi
+mkdir -p "$skill_dir/envault"
+cp /usr/share/envault/SKILL.md "$skill_dir/envault/SKILL.md"
+```
 
 Instead of the skill, you can use a session hook. It tells Claude Code, Codex and OpenCode the secret names of the folder when a session starts:
 
