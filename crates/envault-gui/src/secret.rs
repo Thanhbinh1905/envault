@@ -250,8 +250,15 @@ impl Dialog {
         let changed = update(self);
         self.value.connect_changed(move |_| changed());
         if let Name::New(entry) = &self.name {
-            let changed = update(self);
-            entry.connect_changed(move |_| changed());
+            let field = entry.clone();
+            let this = Rc::downgrade(self);
+            entry.connect_changed(move |_| {
+                field.remove_css_class("err");
+                if let Some(this) = this.upgrade() {
+                    kit::show_problem(&this.problem, "");
+                    this.update();
+                }
+            });
         }
         if let Some([new, again]) = &self.passwords {
             let problem = self.password_problem.clone();
