@@ -683,8 +683,16 @@ impl Vault {
         self.create_folder()?;
         if kept_old {
             let copy = files::sibling(&self.path, ".before-restore");
-            files::keep_copy(&self.path, &copy)
-                .map_err(|error| Error::file("keep the old vault as", &copy, error))?;
+            files::keep_copy(&self.path, &copy).map_err(|error| {
+                if error.kind() == std::io::ErrorKind::AlreadyExists {
+                    Error::needs_fix(format!(
+                        "the previous vault is still saved at {}. Move it before restoring again. Nothing was changed.",
+                        copy.display()
+                    ))
+                } else {
+                    Error::file("keep the old vault as", &copy, error)
+                }
+            })?;
         }
         files::replace(&self.path, backup)
             .map_err(|error| Error::file("write", &self.path, error))?;
@@ -825,8 +833,14 @@ pub fn check_name(name: &str) -> Result<()> {
         return Ok(());
     }
     let message = if variable.contains('-') {
+        let suggested = variable.replace('-', "_").to_ascii_uppercase();
+        let suggestion = if is_prefix(prefix) && dotenv::is_variable(&suggested) {
+            format!("{prefix}/{suggested}")
+        } else {
+            "acme/API_TOKEN".to_owned()
+        };
         format!(
-            "{name:?} is not a secret name: hyphens are not allowed after the last slash. Use `acme/API_TOKEN`."
+            "{name:?} is not a secret name: hyphens are not allowed after the last slash. Use `{suggestion}`."
         )
     } else {
         format!("{name:?} is not a secret name. Use <prefix>/<NAME>, such as shop/STRIPE_KEY.")

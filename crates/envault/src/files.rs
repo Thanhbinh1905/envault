@@ -144,10 +144,7 @@ pub fn replace(path: &Path, bytes: &[u8]) -> io::Result<()> {
 
 /// Gives the current file a second name without a moment where `path` is missing.
 pub fn keep_copy(path: &Path, copy: &Path) -> io::Result<()> {
-    let temporary = sibling(copy, ".tmp");
-    remove_if_present(&temporary)?;
-    fs::hard_link(path, &temporary)?;
-    fs::rename(&temporary, copy)
+    fs::hard_link(path, copy)
 }
 
 pub fn sibling(path: &Path, suffix: &str) -> PathBuf {

@@ -167,10 +167,10 @@ impl Page {
             });
         });
         let backup = kit::button("Back up", "ghost");
-        let page_ref = Rc::downgrade(&page);
+        let this = Rc::downgrade(app);
         backup.connect_clicked(move |_| {
-            if let Some(page) = page_ref.upgrade() {
-                backup_vault(&page);
+            if let Some(app) = this.upgrade() {
+                backup_vault(&app);
             }
         });
         let restore = kit::button("Restore", "ghost");
@@ -287,12 +287,11 @@ impl Page {
     }
 }
 
-fn backup_vault(page: &Rc<Page>) {
+fn backup_vault(app: &Rc<App>) {
     let picker = gtk::FileDialog::builder()
         .title("Back up the vault")
         .build();
-    let app = Rc::clone(&page.app);
-    let page = Rc::downgrade(page);
+    let app = Rc::clone(app);
     glib::spawn_future_local(async move {
         let file = match picker.save_future(Some(&app.window)).await {
             Ok(file) => file,
@@ -305,11 +304,7 @@ fn backup_vault(page: &Rc<Page>) {
         match daemon::backup(path).await {
             Ok(()) => {
                 app.toast("Vault backed up.");
-                if let Some(page) = page.upgrade()
-                    && let Err(error) = page.load().await
-                {
-                    app.toast(&kit::sentence(&error.message));
-                }
+                app.reload();
             }
             Err(error) => app.toast(&kit::sentence(&error.message)),
         }
@@ -332,6 +327,7 @@ fn restore_vault(app: &Rc<App>) {
         };
         let password = kit::password();
         let problem = kit::problem();
+        let busy = kit::Busy::new();
         let dialog = adw::Dialog::builder().title("Restore a backup").build();
         let cancel = kit::button("Cancel", "ghost");
         let restore = kit::button("Restore vault", "primary");
@@ -351,16 +347,19 @@ fn restore_vault(app: &Rc<App>) {
             ],
         );
         let body = kit::column(18, &[fields.upcast_ref(), actions.upcast_ref()]);
-        kit::fill_dialog(&dialog, &body);
+        busy.controls(&body);
+        let content = kit::column(18, &[busy.widget.upcast_ref(), body.upcast_ref()]);
+        kit::fill_dialog(&dialog, &content);
         let closed = dialog.clone();
         cancel.connect_clicked(move |_| {
             closed.close();
         });
-        let (restore_app, restore_dialog, restore_password, restore_problem) = (
+        let (restore_app, restore_dialog, restore_password, restore_problem, restore_busy) = (
             Rc::clone(&app),
             dialog.clone(),
             password.clone(),
             problem.clone(),
+            busy.clone(),
         );
         restore.connect_clicked(move |_| {
             let entered = kit::text(&restore_password);
@@ -370,7 +369,10 @@ fn restore_vault(app: &Rc<App>) {
             let app = Rc::clone(&restore_app);
             let dialog = restore_dialog.clone();
             let problem = restore_problem.clone();
+            let busy = restore_busy.clone();
             let path = path.clone();
+            dialog.set_can_close(false);
+            busy.set(true, "Restoring the vault…");
             glib::spawn_future_local(async move {
                 match daemon::restore(path, entered).await {
                     Ok(Reply::Restored { secrets, kept_old }) => {
@@ -385,8 +387,16 @@ fn restore_vault(app: &Rc<App>) {
                         ));
                         app.sign_out();
                     }
-                    Ok(_) => kit::show_problem(&problem, "The restore request failed."),
-                    Err(error) => kit::show_problem(&problem, &kit::sentence(&error.message)),
+                    Ok(_) => {
+                        busy.set(false, "");
+                        dialog.set_can_close(true);
+                        kit::show_problem(&problem, "The restore request failed.");
+                    }
+                    Err(error) => {
+                        busy.set(false, "");
+                        dialog.set_can_close(true);
+                        kit::show_problem(&problem, &kit::sentence(&error.message));
+                    }
                 }
             });
         });

@@ -276,6 +276,9 @@ fn refused_secret_names_explain_the_hyphen_rule_and_suggest_a_valid_name() {
         "{screen}"
     );
     assert!(screen.contains("acme/API_TOKEN"), "{screen}");
+    let (code, screen) = lab.typed("set shop/stripe-key", &[]);
+    assert_eq!(code, 78, "{screen}");
+    assert!(screen.contains("shop/STRIPE_KEY"), "{screen}");
 }
 
 #[test]
@@ -348,6 +351,25 @@ fn a_backup_brings_a_deleted_vault_back() {
     fs::remove_file(lab.vault()).unwrap();
     lab.succeeds("restore copy.age", &["copper-river-maple"]);
     assert!(lab.succeeds("status", &[]).contains("vault: locked"));
+    assert!(
+        lab.succeeds("show shop/KEY", &["copper-river-maple"])
+            .contains("sk_fake")
+    );
+    lab.succeeds("set shop/OTHER", &["another"]);
+    let old_vault = fs::read(lab.vault()).unwrap();
+    lab.succeeds("restore copy.age", &["copper-river-maple"]);
+    let recovery = lab
+        .home
+        .join(".local/share/envault/vault.age.before-restore");
+    let preserved = fs::read(&recovery).unwrap();
+    assert_eq!(preserved, old_vault);
+    let restored = fs::read(lab.vault()).unwrap();
+    let (code, screen) = lab.typed("restore copy.age", &["copper-river-maple"]);
+    assert_eq!(code, 78, "{screen}");
+    assert!(screen.contains("before-restore"), "{screen}");
+    assert!(screen.contains("Nothing was changed."), "{screen}");
+    assert_eq!(fs::read(&recovery).unwrap(), preserved);
+    assert_eq!(fs::read(lab.vault()).unwrap(), restored);
     assert!(
         lab.succeeds("show shop/KEY", &["copper-river-maple"])
             .contains("sk_fake")
