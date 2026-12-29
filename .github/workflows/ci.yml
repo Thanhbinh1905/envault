@@ -21,6 +21,44 @@ jobs:
           lines=$(find crates/envault/src -name '*.rs' -exec cat {} + | grep -c '[^[:space:]]')
           echo "$lines production lines, ceiling 4700"
           test "$lines" -le 4700
+  server:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: server line ceiling
+        run: |
+          lines=$(grep -rh '[^[:space:]]' crates/envault-server/src | wc -l)
+          echo "$lines lines, ceiling 400"
+          test "$lines" -le 400
+      - run: shellcheck crates/envault-server/src/pre-receive
+      - if: github.event_name == 'pull_request'
+        run: docker build --file server/Dockerfile .
+  publish-server:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: [linux, server, gui, installer]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: build and publish the server image
+        env:
+          GHCR_TOKEN: ${{ github.token }}
+        run: |
+          image="ghcr.io/${GITHUB_REPOSITORY,,}-server"
+          docker build --file server/Dockerfile \
+            --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+            --tag "$image:$GITHUB_SHA" --tag "$image:latest" .
+          printf '%s' "$GHCR_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+          docker push "$image:$GITHUB_SHA"
+          docker push "$image:latest"
   gui:
     runs-on: ubuntu-24.04
     steps:

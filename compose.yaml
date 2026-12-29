@@ -1,0 +1,36 @@
+services:
+  web:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    depends_on: [vault]
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - caddy:/data
+      - socket:/run/envault:ro
+    configs:
+      - source: caddyfile
+        target: /etc/caddy/Caddyfile
+  vault:
+    image: ghcr.io/thanhbinh1905/envault-server:latest
+    restart: unless-stopped
+    network_mode: none
+    environment:
+      DOMAIN: ${DOMAIN:?set DOMAIN to your server hostname}
+    volumes:
+      - vault:/data
+      - socket:/run/envault
+
+configs:
+  caddyfile:
+    content: |
+      https://${DOMAIN:?set DOMAIN to your server hostname} {
+        header /api/* Cache-Control "no-store"
+        reverse_proxy unix//run/envault/vault.sock
+      }
+
+volumes:
+  caddy:
+  socket:
+  vault:
