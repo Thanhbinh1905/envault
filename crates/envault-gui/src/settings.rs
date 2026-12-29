@@ -400,6 +400,7 @@ fn restore_vault(app: &Rc<App>) {
                 }
             });
         });
+        dialog.set_default_widget(Some(&restore));
         dialog.present(Some(&app.window));
     });
 }
