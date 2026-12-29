@@ -225,7 +225,7 @@ impl Page {
 
     pub async fn load(&self) -> Result<()> {
         let saved = daemon::last_backup_unix().await?;
-        let stale = daemon::backup_is_old().await? && !self.app.was_restored();
+        let stale = daemon::backup_is_old().await?;
         self.backup_stale.set(stale);
         let text = match saved {
             Some(saved) => {
@@ -314,6 +314,9 @@ fn backup_vault(app: &Rc<App>) {
         let Some(path) = file.path() else {
             return app.toast("Choose a local backup file.");
         };
+        if is_active_vault(&path) {
+            return app.toast("The active vault cannot be used as a backup.");
+        }
         let replacing = path.exists();
         match daemon::backup(path.clone()).await {
             Ok(()) => {
@@ -406,11 +409,16 @@ async fn backup_file(app: &Rc<App>) -> Option<std::path::PathBuf> {
         app.toast("Choose a local backup file.");
         return None;
     };
-    if envault::files::vault_path().is_ok_and(|vault| vault == path) {
+    if is_active_vault(&path) {
         app.toast("The active vault is not a backup.");
         return None;
     }
     Some(path)
+}
+
+fn is_active_vault(path: &std::path::Path) -> bool {
+    let Ok(vault) = envault::files::vault_path() else { return false };
+    path == vault.as_path() || path.canonicalize().ok().zip(vault.canonicalize().ok()).is_some_and(|(selected, active)| selected == active)
 }
 
 fn dialog_cancelled(error: &glib::Error) -> bool {
