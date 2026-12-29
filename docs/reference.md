@@ -95,7 +95,7 @@ The dialogs show the secrets, the folder and the command, in that order. `COOKIE
 
 The app lists secrets as a tree. It adds, shows, changes, and deletes them. It also copies names and values, changes ask modes, and updates settings and the master password.
 
-A click on a secret's name in the list, or Ctrl+C on its row, copies the name, such as `acme/API_TOKEN`. The app clears a copied value after 30 seconds only if the clipboard still matches it.
+A click on a secret's name in the list, or Ctrl+C on its row, copies the name, such as `acme/API_TOKEN`. The app clears a copied value after 30 seconds, or when the app quits earlier, only if the clipboard still matches it.
 
 Signing in takes the master password, also when the vault is unlocked. The app signs out when the vault or the screen locks, and after 15 minutes without use of its window. `envault config gui-sign-out` changes this time to 5 or 60 minutes, or to `lock` for no time limit. Signing out does not lock the vault, and an open window does not keep the vault from locking. If the vault locks while you edit a secret, the edit is still there after you sign in again.
 

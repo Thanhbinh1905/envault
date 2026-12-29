@@ -35,6 +35,7 @@ pub struct App {
     password: RefCell<Option<Secret>>,
     last_use: Cell<Duration>,
     clipboard_generation: Cell<u64>,
+    clipboard_value: RefCell<Option<Secret>>,
     main: RefCell<Option<Rc<Main>>>,
     close_after_settings: Cell<bool>,
     pub dialog: RefCell<Option<Rc<Dialog>>>,
@@ -66,6 +67,7 @@ impl App {
             password: RefCell::default(),
             last_use: Cell::new(now()),
             clipboard_generation: Cell::default(),
+            clipboard_value: RefCell::default(),
             main: RefCell::default(),
             close_after_settings: Cell::default(),
             dialog: RefCell::default(),
@@ -153,15 +155,37 @@ impl App {
             .and_then(|dialog| dialog.edit());
         let kept = self.kept.borrow();
         let Some(edit) = open.as_ref().or(kept.as_ref()) else {
-            return application.quit();
+            return self.quit_app(&application);
         };
         let body = format!("Your edit to {} is not saved.", edit.title());
         let alert = kit::alert("Quit and discard the edit?", &body, "Quit");
         alert.set_response_label("cancel", "Keep editing");
         alert.set_response_appearance("ok", adw::ResponseAppearance::Destructive);
-        alert.connect_response(Some("ok"), move |_, _| application.quit());
+        let this = Rc::clone(self);
+        alert.connect_response(Some("ok"), move |_, _| this.quit_app(&application));
         self.open();
         alert.present(Some(&self.window));
+    }
+
+    fn quit_app(self: &Rc<Self>, application: &gtk::Application) {
+        let Some(copied) = self.clipboard_value.borrow().clone() else {
+            return application.quit();
+        };
+        self.window.set_sensitive(false);
+        let clipboard = self.window.clipboard();
+        let application = application.clone();
+        glib::spawn_future_local(async move {
+            if clipboard
+                .read_text_future()
+                .await
+                .ok()
+                .flatten()
+                .is_some_and(|current| current.as_str() == copied.as_str())
+            {
+                clipboard.set_text("");
+            }
+            application.quit();
+        });
     }
 
     fn watch_use(self: &Rc<Self>) {
@@ -414,6 +438,7 @@ impl App {
         let copied = value.clone();
         let generation = self.clipboard_generation.get().wrapping_add(1);
         self.clipboard_generation.set(generation);
+        self.clipboard_value.replace(Some(copied.clone()));
         let this = Rc::downgrade(self);
         glib::timeout_add_seconds_local_once(30, move || {
             let this = this.clone();
@@ -421,11 +446,13 @@ impl App {
             let copied = copied.clone();
             glib::spawn_future_local(async move {
                 let current = clipboard.read_text_future().await.ok().flatten();
-                if this.upgrade().is_some_and(|this| {
-                    this.clipboard_generation.get() == generation
-                        && current.as_deref() == Some(copied.as_str())
-                }) {
-                    clipboard.set_text("");
+                if let Some(this) = this.upgrade()
+                    && this.clipboard_generation.get() == generation
+                {
+                    if current.as_deref() == Some(copied.as_str()) {
+                        clipboard.set_text("");
+                    }
+                    this.clipboard_value.take();
                 }
             });
         });
@@ -436,6 +463,9 @@ impl App {
 
     pub fn copy_name(&self, name: &str) {
         self.window.clipboard().set_text(name);
+        self.clipboard_generation
+            .set(self.clipboard_generation.get().wrapping_add(1));
+        self.clipboard_value.take();
         self.toast(&format!("Copied the name {name}"));
     }
 }
