@@ -44,6 +44,7 @@ pub struct App {
     /// Says on the sign-in screen why the User must sign in again.
     heading: RefCell<Option<gtk::Label>>,
     restore_notice: RefCell<Option<String>>,
+    restored_from_backup: Cell<bool>,
     /// The prefixes that the User closed in the tree.
     pub closed: RefCell<BTreeSet<String>>,
     has_tray: Arc<AtomicBool>,
@@ -75,6 +76,7 @@ impl App {
             kept: RefCell::default(),
             heading: RefCell::default(),
             restore_notice: RefCell::default(),
+            restored_from_backup: Cell::default(),
             closed: RefCell::default(),
             has_tray: tray::start(),
         });
@@ -170,13 +172,7 @@ impl App {
         let clipboard = self.window.clipboard();
         let application = application.clone();
         glib::spawn_future_local(async move {
-            if clipboard
-                .read_text_future()
-                .await
-                .ok()
-                .flatten()
-                .is_some_and(|current| current.as_str() == copied.as_str())
-            {
+            if clipboard.read_text_future().await.ok().flatten().is_some_and(|current| current.as_str() == copied.as_str()) {
                 clipboard.set_text("");
             }
             application.quit();
@@ -273,9 +269,7 @@ impl App {
 
     /// Checks the password with the daemon, on an open vault too.
     pub async fn sign_in(self: &Rc<Self>, password: Secret) -> Result<()> {
-        let request = Request::Unlock {
-            password: Some(password.clone()),
-        };
+        let request = Request::Unlock { password: Some(password.clone()) };
         match daemon::send(request).await? {
             Reply::Done | Reply::Unchanged => self.signed_in(password).await,
             _ => Err(Error::version_mismatch()),
@@ -310,10 +304,7 @@ impl App {
     /// Takes the current password from the User, not from the sign-in. A wrong one keeps the
     /// User signed in.
     pub async fn change_password(self: &Rc<Self>, current: Secret, new: Secret) -> Result<()> {
-        let request = Request::Password {
-            password: Some(current),
-            new_password: Some(new.clone()),
-        };
+        let request = Request::Password { password: Some(current), new_password: Some(new.clone()) };
         match daemon::send(request).await? {
             Reply::Done => {
                 self.password.replace(Some(new));
@@ -394,6 +385,7 @@ impl App {
     }
 
     pub fn restored_backup(self: &Rc<Self>, notice: String) {
+        self.restored_from_backup.set(true);
         self.kept.take();
         self.password.take();
         self.main.take();
@@ -408,6 +400,14 @@ impl App {
 
     pub fn restore_notice(&self) -> Option<String> {
         self.restore_notice.borrow().clone()
+    }
+
+    pub fn was_restored(&self) -> bool {
+        self.restored_from_backup.get()
+    }
+
+    pub fn backup_created(&self) {
+        self.restored_from_backup.set(false);
     }
 
     pub fn secret_count(&self) -> Option<usize> {

@@ -87,10 +87,7 @@ pub fn no_vault(app: &Rc<App>) -> gtk::Widget {
     let this = Rc::clone(app);
     restore.connect_clicked(move |_| settings::restore_vault(&this));
     let heading = heading("No vault on this machine yet");
-    screen(&kit::column(
-        16,
-        &[kit::logo(LOGO).upcast_ref(), heading.upcast_ref(), button.upcast_ref(), restore.upcast_ref()],
-    ))
+    screen(&kit::column(16, &[kit::logo(LOGO).upcast_ref(), heading.upcast_ref(), button.upcast_ref(), restore.upcast_ref()]))
 }
 
 pub fn unreachable(app: &Rc<App>, problem: &str) -> gtk::Widget {
@@ -100,12 +97,7 @@ pub fn unreachable(app: &Rc<App>, problem: &str) -> gtk::Widget {
     let detail = centered(&kit::sentence(problem), "dim");
     screen(&kit::column(
         14,
-        &[
-            kit::logo(LOGO).upcast_ref(),
-            heading("The envault daemon does not answer").upcast_ref(),
-            detail.upcast_ref(),
-            button.upcast_ref(),
-        ],
+        &[kit::logo(LOGO).upcast_ref(), heading("The envault daemon does not answer").upcast_ref(), detail.upcast_ref(), button.upcast_ref()],
     ))
 }
 
@@ -129,12 +121,7 @@ pub fn not_installed(app: &Rc<App>) -> gtk::Widget {
     });
     screen(&kit::column(
         16,
-        &[
-            kit::logo(LOGO).upcast_ref(),
-            heading("The envault daemon is not installed").upcast_ref(),
-            button.upcast_ref(),
-            problem.upcast_ref(),
-        ],
+        &[kit::logo(LOGO).upcast_ref(), heading("The envault daemon is not installed").upcast_ref(), button.upcast_ref(), problem.upcast_ref()],
     ))
 }
 

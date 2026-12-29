@@ -173,9 +173,15 @@ impl Dialog {
         }
         body.append(&kit::field(&kit::label("When a command uses it", "fl"), &modes));
         if let Some([new, again]) = &self.passwords {
-            body.append(&kit::field(&kit::label("New master password", "fl"), new));
-            body.append(&kit::wrapped("Use 12 or more characters from three unrelated words.", "dim caption"));
-            body.append(&self.password_problem);
+            let field = kit::column(
+                5,
+                &[
+                    kit::field(&kit::label("New master password", "fl"), new).upcast_ref(),
+                    kit::wrapped("Use 12 or more characters from three unrelated words.", "dim caption").upcast_ref(),
+                    self.password_problem.upcast_ref(),
+                ],
+            );
+            body.append(&field);
             body.append(&kit::field(&kit::label("Repeat the new password", "fl"), again));
             body.append(&self.repeat_problem);
         }
@@ -208,11 +214,7 @@ impl Dialog {
     fn held(self: &Rc<Self>, held: &[Mapping]) -> gtk::Box {
         let renamed = held.iter().filter(|mapping| !mapping.is_plain());
         let renamed: Vec<_> = renamed.map(|one| format!("${}", one.variable)).collect();
-        let text = if renamed.is_empty() {
-            "Allowed until lock".to_owned()
-        } else {
-            format!("Allowed until lock as {}", renamed.join(", "))
-        };
+        let text = if renamed.is_empty() { "Allowed until lock".to_owned() } else { format!("Allowed until lock as {}", renamed.join(", ")) };
         let text = kit::wrapped(&text, "okw");
         text.set_hexpand(true);
         let revoke = kit::button("Revoke", "link");
@@ -393,17 +395,8 @@ impl Dialog {
             Name::Stored(path) => path.clone(),
             Name::New(entry) => entry.text().trim().to_owned(),
         };
-        let is_changed = if is_new {
-            self.has_new_value() || !name.is_empty()
-        } else {
-            self.has_new_value() || self.mode() != self.stored_mode
-        };
-        is_changed.then(|| Edit {
-            is_new,
-            name,
-            value: self.has_new_value().then(|| kit::text(&self.value)),
-            mode: self.mode(),
-        })
+        let is_changed = if is_new { self.has_new_value() || !name.is_empty() } else { self.has_new_value() || self.mode() != self.stored_mode };
+        is_changed.then(|| Edit { is_new, name, value: self.has_new_value().then(|| kit::text(&self.value)), mode: self.mode() })
     }
 
     fn update(&self) {
@@ -515,13 +508,7 @@ impl Dialog {
         if daemon::status().await? != State::None {
             return Err(self.vault_exists());
         }
-        let set = Request::Save {
-            name: name.clone(),
-            value: Some(value),
-            mode: Some(mode),
-            password: None,
-            new_password: Some(password.clone()),
-        };
+        let set = Request::Save { name: name.clone(), value: Some(value), mode: Some(mode), password: None, new_password: Some(password.clone()) };
         match daemon::send(set).await? {
             Reply::Done => {}
             Reply::Need(_) => return Err(self.vault_exists()),

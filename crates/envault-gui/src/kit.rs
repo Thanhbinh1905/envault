@@ -130,12 +130,7 @@ impl Busy {
         let widget = row(6, &[spinner.upcast_ref(), label.upcast_ref()]);
         spinner.set_visible(false);
         label.set_visible(false);
-        Self {
-            widget,
-            spinner,
-            label,
-            controls: RefCell::default(),
-        }
+        Self { widget, spinner, label, controls: RefCell::default() }
     }
 
     pub fn controls(&self, widget: &impl IsA<gtk::Widget>) {
@@ -269,11 +264,7 @@ pub fn fill_dialog(dialog: &adw::Dialog, body: &gtk::Box) {
     body.set_width_request(408);
     // A dialog with a fixed size would hide its buttons below a new problem line.
     dialog.set_follows_content_size(true);
-    let scroller = gtk::ScrolledWindow::builder()
-        .hscrollbar_policy(gtk::PolicyType::Never)
-        .propagate_natural_height(true)
-        .child(body)
-        .build();
+    let scroller = gtk::ScrolledWindow::builder().hscrollbar_policy(gtk::PolicyType::Never).propagate_natural_height(true).child(body).build();
     let view = adw::ToolbarView::builder().content(&scroller).build();
     view.add_top_bar(&adw::HeaderBar::builder().show_title(false).build());
     dialog.set_child(Some(&view));

@@ -249,13 +249,7 @@ impl Popup {
         content.append(&below);
         content.append(&kit::class(foot, "foot"));
         content.set_size_request(WIDTH, -1);
-        let ask = Ask {
-            question,
-            password,
-            problem,
-            allow,
-            allow_text,
-        };
+        let ask = Ask { question, password, problem, allow, allow_text };
         // Long lines must wrap instead of making the window wider.
         let content = adw::Clamp::builder().maximum_size(WIDTH).tightening_threshold(WIDTH).child(&content).build();
         (content.upcast(), Rc::new(ask))
@@ -319,10 +313,7 @@ impl Popup {
         }
         // polkit can ask for the Linux password now, and one request shows one dialog.
         self.window.set_visible(false);
-        let allow = Request::Allow {
-            id: self.id,
-            shown: ask.question.secrets.clone(),
-        };
+        let allow = Request::Allow { id: self.id, shown: ask.question.secrets.clone() };
         match daemon::send(allow).await {
             Ok(Reply::Allowed { .. }) => {
                 self.application.quit();

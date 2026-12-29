@@ -70,6 +70,33 @@ pub async fn last_backup_unix() -> Result<Option<u64>> {
     blocking(files::last_backup_unix).await
 }
 
+pub async fn recovery_copies() -> Result<Vec<PathBuf>> {
+    blocking(|| {
+        let vault = files::vault_path()?;
+        let folder = vault.parent().expect("vault path has a parent");
+        let prefix = format!("{}.before-restore-", vault.file_name().unwrap_or_default().to_string_lossy());
+        let entries = match std::fs::read_dir(folder) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(error) => return Err(Error::file("read", folder, error)),
+        };
+        let mut copies = Vec::new();
+        for entry in entries {
+            let entry = entry.map_err(|error| Error::file("read", folder, error))?;
+            let name = entry.file_name();
+            if name.to_string_lossy().starts_with(&prefix)
+                && name.to_string_lossy().ends_with(".age")
+                && entry.file_type().is_ok_and(|kind| kind.is_file())
+            {
+                copies.push(entry.path());
+            }
+        }
+        copies.sort_by(|a, b| b.cmp(a));
+        Ok(copies)
+    })
+    .await
+}
+
 pub async fn is_installed() -> Result<bool> {
     blocking(install::is_enabled).await
 }
