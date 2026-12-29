@@ -58,6 +58,7 @@ cat >"$root/DEBIAN/postinst" <<'POSTINST'
 set -e
 if find /home /root -path '*/.local/bin/envault' -type f -print -quit 2>/dev/null | grep -q .; then
   echo 'An older script install may take precedence over this package. As the account that installed it, run sh /usr/share/envault/install.sh --remove so the packaged commands can take precedence.' >&2
+  echo 'Then sign in through the app, or run envault import, envault set, or envault restore to set up the daemon again.' >&2
 fi
 exit 0
 POSTINST

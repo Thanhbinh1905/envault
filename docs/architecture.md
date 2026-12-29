@@ -132,7 +132,7 @@ scripts/package.sh
 ENVAULT_RELEASE_BASE="file://$PWD/dist" ./install.sh
 ```
 
-The app also needs `libgtk-4-dev` and `libadwaita-1-dev`. `scripts/package.sh` builds the core, app, archives, and `.deb`.
+The app also needs `libgtk-4-dev` and `libadwaita-1-dev`. The default `scripts/package.sh` command also needs `jq` and `dpkg-deb` to build the `.deb`. To build only the archives on a host without those tools, run `scripts/package.sh envault` and `scripts/package.sh envault-gui`.
 
 ## Releases
 

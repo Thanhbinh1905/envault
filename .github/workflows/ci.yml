@@ -45,6 +45,7 @@ jobs:
             : > /home/example/.local/share/envault/vault.age
             apt-get install -y --no-install-recommends /dist/envault.deb >/tmp/install.log 2>&1 || { cat /tmp/install.log; exit 1; }
             grep -F "As the account that installed it, run sh /usr/share/envault/install.sh --remove so the packaged commands can take precedence." /tmp/install.log
+            grep -F 'Then sign in through the app, or run envault import, envault set, or envault restore to set up the daemon again.' /tmp/install.log
             test -f /usr/share/envault/SKILL.md
             envault --version
             envault-gui --version

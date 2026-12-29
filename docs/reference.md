@@ -175,7 +175,7 @@ The socket is `envault.sock` in the same folder. `ENVAULT_SOCKET` overrides its 
 - The script installer places the [agent skill](../skills/envault/SKILL.md) in `~/.claude/skills` if `~/.claude` exists. It uses `~/.agents/skills` if `~/.agents` or `~/.codex` exists. The skill teaches agents the [`envault axi` commands](#commands-for-agents).
 - The `.deb` places the skill at `/usr/share/envault/SKILL.md` and does not write to home folders.
 - By default, the script installs `~/.local/bin/envault-gui`, a menu entry with its icon, and an autostart entry in `~/.config/autostart` for the tray icon. Use `--headless` to skip the app. This also removes a script-installed app. If the app cannot run and none was installed before, the installer installs only the core and prints a notice. If an app already exists, or you pass `--gui`, an app failure stops the install.
-- Use `--remove` to remove a script install, including its systemd units and skill files, without deleting the vault. Updates do not bring back an autostart entry that you deleted.
+- Use `--remove` to remove a script install, including its systemd units and skill files, without deleting the vault. After removal, sign in through the app or run `envault import`, `envault set`, or `envault restore` to set up the daemon again. Updates do not bring back an autostart entry that you deleted.
 - It names the packages that you still need for the dialogs.
 
 Without `zenity`, answer requests with `envault approve` in a terminal. Without a graphical `pinentry`, run `envault unlock` in a terminal before `envault run`. The polkit policy is optional; [Approval](#approval) says when you need it.
