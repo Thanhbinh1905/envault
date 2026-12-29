@@ -14,6 +14,7 @@ services:
         target: /etc/caddy/Caddyfile
   vault:
     image: ghcr.io/thanhbinh1905/envault-server:latest
+    init: true
     restart: unless-stopped
     network_mode: none
     environment:
