@@ -386,6 +386,29 @@ fn a_backup_brings_a_deleted_vault_back() {
 }
 
 #[test]
+fn a_failed_restore_removes_its_recovery_copy() {
+    let lab = Lab::new("failed-restore");
+    lab.succeeds(
+        "set shop/KEY",
+        &["sk_fake", "copper-river-maple", "copper-river-maple"],
+    );
+    lab.succeeds("backup copy.age", &[]);
+    let old_vault = fs::read(lab.vault()).unwrap();
+    let temporary = lab.home.join(".local/share/envault/vault.age.tmp");
+    fs::create_dir(&temporary).unwrap();
+
+    let (code, screen) = lab.typed("restore copy.age", &["copper-river-maple"]);
+    assert_ne!(code, 0, "{screen}");
+    assert!(screen.contains("cannot write"), "{screen}");
+    assert_eq!(fs::read(lab.vault()).unwrap(), old_vault);
+    assert!(
+        !lab.home
+            .join(".local/share/envault/vault.age.before-restore")
+            .exists()
+    );
+}
+
+#[test]
 fn only_the_password_reveals_replaces_or_deletes() {
     let lab = Lab::new("password");
     lab.succeeds(

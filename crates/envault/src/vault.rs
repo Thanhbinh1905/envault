@@ -694,8 +694,21 @@ impl Vault {
                 }
             })?;
         }
-        files::replace(&self.path, backup)
-            .map_err(|error| Error::file("write", &self.path, error))?;
+        if let Err(error) = files::replace(&self.path, backup) {
+            let write_error = Error::file("write", &self.path, error);
+            if kept_old {
+                let copy = files::sibling(&self.path, ".before-restore");
+                if let Err(error) = files::remove_if_present(&copy) {
+                    return Err(Error::general(format!(
+                        "{}; cannot remove the unused recovery copy {}: {error}",
+                        write_error.message,
+                        copy.display()
+                    ))
+                    .into());
+                }
+            }
+            return Err(write_error.into());
+        }
         self.open = None;
         Ok(Reply::Restored {
             secrets: content.secrets.len(),
