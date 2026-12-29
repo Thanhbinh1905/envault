@@ -459,6 +459,37 @@ fn backup_age_resets_for_new_and_restored_vaults() {
 }
 
 #[test]
+fn restore_reports_its_recovery_copy_when_the_status_marker_cannot_be_written() {
+    let lab = Lab::new("restore-marker-failure");
+    lab.succeeds(
+        "set shop/KEY",
+        &["old", "copper-river-maple", "copper-river-maple"],
+    );
+    lab.succeeds("backup copy.age", &[]);
+    lab.succeeds("set shop/OTHER", &["new"]);
+    let old_vault = fs::read(lab.vault()).unwrap();
+
+    let marker = lab.home.join(".local/share/envault/last-backup");
+    fs::remove_file(&marker).unwrap();
+    fs::create_dir(&marker).unwrap();
+
+    let (code, screen) = lab.typed("restore copy.age", &["copper-river-maple"]);
+    assert_ne!(code, 0, "{screen}");
+    assert!(screen.contains("the vault was restored, but"), "{screen}");
+    let recovery = screen
+        .split_once("The previous vault is saved at ")
+        .map(|(_, path)| path.trim().trim_end_matches('.'))
+        .expect("restore error reports its recovery file");
+    assert!(recovery.contains("vault.age.before-restore-"), "{screen}");
+    assert_eq!(fs::read(recovery).unwrap(), old_vault);
+    assert_ne!(fs::read(lab.vault()).unwrap(), old_vault);
+    assert!(
+        lab.succeeds("show shop/KEY", &["copper-river-maple"])
+            .contains("old")
+    );
+}
+
+#[test]
 fn a_failed_restore_removes_its_recovery_copy() {
     let lab = Lab::new("failed-restore");
     lab.succeeds(

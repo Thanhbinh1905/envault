@@ -708,9 +708,19 @@ impl Vault {
             return Err(write_error.into());
         }
         self.open = None;
-        files::record_restore().map_err(|error| {
-            Error::general(format!("the vault was restored, but {}", error.message))
-        })?;
+        if let Err(error) = files::record_restore() {
+            let marker_error = match files::clear_backup_date() {
+                Ok(()) => error.message,
+                Err(clear_error) => format!("{}; {}", error.message, clear_error.message),
+            };
+            let recovery_note = recovery.as_ref().map_or_else(String::new, |path| {
+                format!(" The previous vault is saved at {}.", path.display())
+            });
+            return Err(Error::general(format!(
+                "the vault was restored, but {marker_error}{recovery_note}"
+            ))
+            .into());
+        }
         Ok(Reply::Restored {
             secrets: content.secrets.len(),
             kept_old: recovery.is_some(),
