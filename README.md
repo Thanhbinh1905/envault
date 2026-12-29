@@ -5,8 +5,8 @@
 <h1 align="center">envault</h1>
 
 <p align="center">
-  An encrypted vault for your API keys on Linux.<br>
-  Commands and AI agents get a key only when you allow it.
+  One encrypted vault for every secret, for you and your agents.<br>
+  You decide when they can use each secret.
 </p>
 
 ## Known limits

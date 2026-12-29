@@ -124,9 +124,20 @@ struct Content {
     secrets: BTreeMap<String, Entry>,
 }
 
+#[derive(Deserialize)]
+struct Header {
+    format: u32,
+}
+
 impl Content {
     fn unseal(sealed: &[u8], password: &Secret) -> Result<Self> {
         let plain = seal::unseal(sealed, password)?;
+        let header: Header = serde_json::from_slice(&plain).map_err(|_| seal::damaged())?;
+        if header.format > FORMAT {
+            return Err(Error::needs_fix(
+                "this vault was made by a newer envault. Update envault to open it.",
+            ));
+        }
         let content: Self = serde_json::from_slice(&plain).map_err(|_| seal::damaged())?;
         if content.format != FORMAT {
             return Err(seal::damaged());
