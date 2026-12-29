@@ -267,6 +267,10 @@ impl App {
         self.show_start(false);
     }
 
+    pub fn has_kept_edit(&self) -> bool {
+        self.kept.borrow().is_some()
+    }
+
     /// Checks the password with the daemon, on an open vault too.
     pub async fn sign_in(self: &Rc<Self>, password: Secret) -> Result<()> {
         let request = Request::Unlock {

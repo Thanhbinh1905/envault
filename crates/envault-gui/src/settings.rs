@@ -406,6 +406,11 @@ fn restore_dialog(app: &Rc<App>, path: std::path::PathBuf, no_vault: bool) {
             format!("The current vault has {count} {noun}. Restoring replaces it and keeps a dated copy in ~/.local/share/envault/.")
         },
     );
+    let summary = if app.has_kept_edit() {
+        format!("{summary} The unsaved edit in this window will be discarded.")
+    } else {
+        summary
+    };
     let details = kit::column(
         4,
         &[
