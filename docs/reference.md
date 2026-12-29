@@ -20,9 +20,9 @@ The [README](../README.md) covers the installation and the first run.
 | `password` | Changes the master password | Yes |
 | `config [<key> <value>]` | Shows the settings or changes `auto-lock`, `approval`, `gui-sign-out` or `popup`. `config --help` lists the values | To change |
 | `backup <file>` | Copies the encrypted vault to a new file and records the backup time | No |
-| `restore <file>` | Replaces the vault and keeps the old one as `vault.age.before-restore`; refuses if that recovery file already exists | That of the backup |
+| `restore <file>` | Replaces the vault and keeps the old one as a dated `vault.age.before-restore-*.age` file | That of the backup |
 
-New master passwords need at least 12 characters. Use unrelated words, such as `maple-river-copper`.
+New master passwords need at least 12 characters. The published example `maple-river-copper` is refused; choose three unrelated words instead.
 
 On a locked vault, these commands first ask for the password, except `run`, `approve --list`, `approve --revoke`, `status`, `lock`, `backup` and `restore`. Without a terminal they fail instead.
 
@@ -155,12 +155,7 @@ Ask modes and settings are back at their defaults. Set them again with `envault 
 Nothing opens `vault.age` without its password. You can:
 
 - Try the passwords that you may have used, with `envault unlock`.
-- Restore a backup whose password you remember, or the vault that your last restore replaced. If `vault.age.before-restore` exists, move it first; another restore will be refused.
-
-  ```sh
-  mv -i ~/.local/share/envault/vault.age.before-restore ~/vault.age.before-restore
-  envault restore ~/vault.age.before-restore
-  ```
+- Restore a backup whose password you remember, or the dated recovery copy from your last restore. Each restore keeps the current vault as `~/.local/share/envault/vault.age.before-restore-*.age`. Choose that file in Settings or run `envault restore <file>`.
 
 - Start over. Move the vault away, then import your `.env` files, or store new keys from each provider with `envault set`:
 

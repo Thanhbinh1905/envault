@@ -27,11 +27,7 @@ pub struct Edit {
 
 impl Edit {
     pub fn title(&self) -> &str {
-        if self.name.is_empty() {
-            "a new secret"
-        } else {
-            &self.name
-        }
+        if self.name.is_empty() { "a new secret" } else { &self.name }
     }
 }
 
@@ -50,6 +46,8 @@ pub struct Dialog {
     modes: Vec<(Mode, gtk::ToggleButton)>,
     /// The new master password and its repetition, for the first secret.
     passwords: Option<[gtk::PasswordEntry; 2]>,
+    password_problem: gtk::Label,
+    repeat_problem: gtk::Label,
     /// What the vault holds, once it is known.
     stored: RefCell<Option<Secret>>,
     stored_mode: Mode,
@@ -75,30 +73,17 @@ impl Dialog {
     }
 
     pub fn resume(app: &Rc<App>, edit: Edit) {
-        let name = if edit.is_new {
-            Self::new_name()
-        } else {
-            Name::Stored(edit.name.clone())
-        };
+        let name = if edit.is_new { Self::new_name() } else { Name::Stored(edit.name.clone()) };
         let (mode, held) = app.stored(&edit.name);
         Self::open(app, name, mode, &held, false, Some(edit));
     }
 
     fn new_name() -> Name {
-        let entry = gtk::Entry::builder()
-            .placeholder_text("acme/prod/API_KEY")
-            .activates_default(true);
+        let entry = gtk::Entry::builder().placeholder_text("acme/prod/API_KEY").activates_default(true);
         Name::New(kit::class(entry.build(), "mono"))
     }
 
-    fn open(
-        app: &Rc<App>,
-        name: Name,
-        mode: Mode,
-        held: &[Mapping],
-        creates_vault: bool,
-        edit: Option<Edit>,
-    ) {
+    fn open(app: &Rc<App>, name: Name, mode: Mode, held: &[Mapping], creates_vault: bool, edit: Option<Edit>) {
         let title = match &name {
             Name::Stored(path) => path,
             Name::New(_) => "Add a secret",
@@ -107,10 +92,7 @@ impl Dialog {
         let dialog = adw::Dialog::builder().title(title);
         let mut modes: Vec<(Mode, gtk::ToggleButton)> = Vec::new();
         for mode in kit::MODES {
-            let button = gtk::ToggleButton::builder()
-                .label(kit::mode_text(mode))
-                .hexpand(true)
-                .build();
+            let button = gtk::ToggleButton::builder().label(kit::mode_text(mode)).hexpand(true).build();
             button.set_group(modes.first().map(|(_, first)| first));
             modes.push((mode, button));
         }
@@ -123,6 +105,8 @@ impl Dialog {
             controls: kit::column(18, &[]),
             modes,
             passwords: creates_vault.then(|| [kit::password(), kit::password()]),
+            password_problem: kit::problem(),
+            repeat_problem: kit::problem(),
             stored: RefCell::default(),
             stored_mode: mode,
             problem: kit::problem(),
@@ -173,7 +157,7 @@ impl Dialog {
                 let this = Rc::downgrade(self);
                 copy.connect_clicked(move |_| {
                     if let Some(this) = this.upgrade() {
-                        this.app.copy(&kit::text(&this.value), &this.path());
+                        this.app.copy(&kit::text(&this.value));
                     }
                 });
                 if let Some(field) = self.value.parent().and_downcast::<gtk::Box>() {
@@ -187,20 +171,13 @@ impl Dialog {
                 body.append(&kit::field(&self.value_label, &self.value));
             }
         }
-        body.append(&kit::field(
-            &kit::label("When a command uses it", "fl"),
-            &modes,
-        ));
+        body.append(&kit::field(&kit::label("When a command uses it", "fl"), &modes));
         if let Some([new, again]) = &self.passwords {
             body.append(&kit::field(&kit::label("New master password", "fl"), new));
-            body.append(&kit::wrapped(
-                "Use at least 12 characters. Try maple-river-copper.",
-                "dim",
-            ));
-            body.append(&kit::field(
-                &kit::label("Repeat the new password", "fl"),
-                again,
-            ));
+            body.append(&kit::wrapped("Use 12 or more characters from three unrelated words.", "dim caption"));
+            body.append(&self.password_problem);
+            body.append(&kit::field(&kit::label("Repeat the new password", "fl"), again));
+            body.append(&self.repeat_problem);
         }
         if !held.is_empty() {
             body.append(&self.held(held));
@@ -240,10 +217,7 @@ impl Dialog {
         text.set_hexpand(true);
         let revoke = kit::button("Revoke", "link");
         revoke.set_tooltip_text(Some("Ask again before a command uses it"));
-        let line = kit::class(
-            kit::row(8, &[text.upcast_ref(), revoke.upcast_ref()]),
-            "held",
-        );
+        let line = kit::class(kit::row(8, &[text.upcast_ref(), revoke.upcast_ref()]), "held");
         let (this, hidden) = (Rc::downgrade(self), line.clone());
         revoke.connect_clicked(move |_| {
             let Some(this) = this.upgrade() else { return };
@@ -278,6 +252,20 @@ impl Dialog {
         if let Name::New(entry) = &self.name {
             let changed = update(self);
             entry.connect_changed(move |_| changed());
+        }
+        if let Some([new, again]) = &self.passwords {
+            let problem = self.password_problem.clone();
+            let field = new.clone();
+            new.connect_changed(move |_| {
+                field.remove_css_class("err");
+                kit::show_problem(&problem, "");
+            });
+            let problem = self.repeat_problem.clone();
+            let field = again.clone();
+            again.connect_changed(move |_| {
+                field.remove_css_class("err");
+                kit::show_problem(&problem, "");
+            });
         }
         for (_, button) in &self.modes {
             let changed = update(self);
@@ -412,16 +400,14 @@ impl Dialog {
     }
 
     fn update(&self) {
-        self.dialog
-            .set_can_close(self.edit().is_none() && !self.is_busy.get());
+        self.dialog.set_can_close(self.edit().is_none() && !self.is_busy.get());
         let is_ready = match &self.name {
             Name::Stored(_) => {
                 let is_changed = self.edit().is_some();
                 let new = self.has_new_value();
                 let label = if new { "New value, not saved" } else { "Value" };
                 self.value_label.set_label(label);
-                self.close
-                    .set_label(if is_changed { "Discard" } else { "Close" });
+                self.close.set_label(if is_changed { "Discard" } else { "Close" });
                 is_changed
             }
             Name::New(entry) => !entry.text().trim().is_empty() && self.has_new_value(),
@@ -431,24 +417,44 @@ impl Dialog {
 
     fn fail(&self, error: &Error) {
         kit::show_problem(&self.problem, &kit::sentence(&error.message));
+        if let Name::New(name) = &self.name
+            && error.message.contains("not a secret name")
+        {
+            name.add_css_class("err");
+            name.grab_focus();
+            name.select_region(0, -1);
+        }
     }
 
     async fn submit(self: &Rc<Self>) {
-        if self.is_busy.replace(true) {
+        if self.is_busy.get() {
             return;
         }
+        if let Some([new, again]) = &self.passwords {
+            let password = kit::text(new);
+            if let Err(error) = vault::check_password(&password) {
+                new.add_css_class("err");
+                kit::show_problem(&self.password_problem, &kit::sentence(&error.message));
+                kit::retry(new);
+                return;
+            }
+            if password != kit::text(again) {
+                again.add_css_class("err");
+                kit::show_problem(&self.repeat_problem, "The passwords differ.");
+                kit::retry(again);
+                return;
+            }
+        }
+        self.is_busy.set(true);
         kit::show_problem(&self.problem, "");
+        kit::show_problem(&self.password_problem, "");
+        kit::show_problem(&self.repeat_problem, "");
         self.update();
         let message = format!("Saved {}", self.path());
         self.perform("Saving…", self.save(), message).await;
     }
 
-    async fn perform(
-        self: &Rc<Self>,
-        label: &str,
-        request: impl std::future::Future<Output = Result<()>>,
-        message: String,
-    ) {
+    async fn perform(self: &Rc<Self>, label: &str, request: impl std::future::Future<Output = Result<()>>, message: String) {
         let result = self.busy.run(label, request).await;
         self.is_busy.set(false);
         self.update();
@@ -465,9 +471,7 @@ impl Dialog {
     async fn save(self: &Rc<Self>) -> Result<()> {
         let (name, mode) = (self.path(), self.mode());
         if let Some(entries) = &self.passwords {
-            return self
-                .create_vault(entries, name, kit::text(&self.value), mode)
-                .await;
+            return self.create_vault(entries, name, kit::text(&self.value), mode).await;
         }
         let is_new = matches!(self.name, Name::New(_));
         let value = self.has_new_value().then(|| kit::text(&self.value));
@@ -482,9 +486,7 @@ impl Dialog {
         match self.app.send(set).await? {
             Reply::Done | Reply::Replaced => {}
             Reply::Need(Need::PasswordToReplace) => {
-                return Err(Error::needs_fix(format!(
-                    "{name} already exists. Open it in the list to change it"
-                )));
+                return Err(Error::needs_fix(format!("{name} already exists. Open it in the list to change it")));
             }
             _ => return Err(Error::version_mismatch()),
         }
@@ -494,23 +496,11 @@ impl Dialog {
         Ok(())
     }
 
-    async fn create_vault(
-        &self,
-        [new, again]: &[gtk::PasswordEntry; 2],
-        name: String,
-        value: Secret,
-        mode: Mode,
-    ) -> Result<()> {
+    async fn create_vault(&self, [new, again]: &[gtk::PasswordEntry; 2], name: String, value: Secret, mode: Mode) -> Result<()> {
         let password = kit::text(new);
-        if password.chars().count() < 12 {
-            return Err(Error::needs_fix(
-                "Use at least 12 characters. Try three or more unrelated words.",
-            ));
-        }
+        vault::check_password(&password)?;
         if password != kit::text(again) {
-            return Err(Error::needs_fix(
-                "the passwords differ. Nothing was changed",
-            ));
+            return Err(Error::needs_fix("the passwords differ. Nothing was changed"));
         }
         vault::check_name(&name)?;
         daemon::ensure_installed().await?;
@@ -543,14 +533,8 @@ impl Dialog {
             return;
         }
         let (heading, body) = match &self.name {
-            Name::Stored(path) => (
-                "Discard the changes?",
-                format!("{path} keeps its old value and mode."),
-            ),
-            Name::New(_) => (
-                "Discard the new secret?",
-                "It is not in the vault yet.".to_owned(),
-            ),
+            Name::Stored(path) => ("Discard the changes?", format!("{path} keeps its old value and mode.")),
+            Name::New(_) => ("Discard the new secret?", "It is not in the vault yet.".to_owned()),
         };
         let alert = kit::alert(heading, &body, "Discard");
         alert.set_response_label("cancel", "Keep editing");
@@ -570,8 +554,7 @@ impl Dialog {
         }
         let path = self.path();
         let (prefix, name) = vault::split_name(&path);
-        let body =
-            format!("It is in {prefix}/. Commands that name it will fail. There is no undo.");
+        let body = format!("It is in {prefix}/. Commands that name it will fail. There is no undo.");
         let alert = kit::alert(&format!("Delete {name}?"), &body, "Delete secret");
         alert.set_response_appearance("ok", adw::ResponseAppearance::Destructive);
         let this = Rc::downgrade(self);
@@ -583,18 +566,10 @@ impl Dialog {
             this.update();
             let name = this.path();
             let message = format!("Deleted {name}");
-            let remove = move |password| Request::Remove {
-                name: name.clone(),
-                password,
-            };
+            let remove = move |password| Request::Remove { name: name.clone(), password };
             let app = Rc::clone(&this.app);
             glib::spawn_future_local(async move {
-                this.perform(
-                    "Deleting…",
-                    async move { app.send(remove).await.map(|_| ()) },
-                    message,
-                )
-                .await;
+                this.perform("Deleting…", async move { app.send(remove).await.map(|_| ()) }, message).await;
             });
         });
         alert.present(Some(&self.dialog));

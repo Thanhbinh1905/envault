@@ -84,10 +84,7 @@ pub fn class<W: IsA<gtk::Widget>>(widget: W, classes: &str) -> W {
 }
 
 pub fn label(text: &str, classes: &str) -> gtk::Label {
-    class(
-        gtk::Label::builder().label(text).xalign(0.0).build(),
-        classes,
-    )
+    class(gtk::Label::builder().label(text).xalign(0.0).build(), classes)
 }
 
 /// Breaks long words instead of cutting them, and adds no hyphen that is not in the text.
@@ -142,8 +139,7 @@ impl Busy {
     }
 
     pub fn controls(&self, widget: &impl IsA<gtk::Widget>) {
-        self.controls
-            .replace(Some(widget.as_ref().clone().upcast()));
+        self.controls.replace(Some(widget.as_ref().clone().upcast()));
     }
 
     pub async fn run<T>(&self, text: &str, task: impl std::future::Future<Output = T>) -> T {
@@ -174,10 +170,7 @@ pub fn button(text: &str, classes: &str) -> gtk::Button {
 }
 
 pub fn icon_button(icon: &str, name: &str) -> gtk::Button {
-    let button = gtk::Button::builder()
-        .icon_name(format!("{icon}-symbolic"))
-        .valign(gtk::Align::Center)
-        .build();
+    let button = gtk::Button::builder().icon_name(format!("{icon}-symbolic")).valign(gtk::Align::Center).build();
     set_name(&button, name);
     class(button, "flat")
 }
@@ -245,18 +238,11 @@ pub fn password_problem(error: &Error) -> String {
 pub fn sentence(text: &str) -> String {
     let mut quotes = ['“', '”'].into_iter().cycle();
     let quoted = |letter| {
-        if letter == '`' {
-            quotes.next()
-        } else {
-            Some(letter)
-        }
+        if letter == '`' { quotes.next() } else { Some(letter) }
     };
     let text: String = text.chars().filter_map(quoted).collect();
     let end = if text.ends_with('.') { "" } else { "." };
-    let starts_with_name = text
-        .split(' ')
-        .next()
-        .is_some_and(|word| word.contains('/'));
+    let starts_with_name = text.split(' ').next().is_some_and(|word| word.contains('/'));
     if starts_with_name {
         return format!("{text}{end}");
     }

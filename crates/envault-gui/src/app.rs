@@ -43,6 +43,7 @@ pub struct App {
     kept: RefCell<Option<Edit>>,
     /// Says on the sign-in screen why the User must sign in again.
     heading: RefCell<Option<gtk::Label>>,
+    restore_notice: RefCell<Option<String>>,
     /// The prefixes that the User closed in the tree.
     pub closed: RefCell<BTreeSet<String>>,
     has_tray: Arc<AtomicBool>,
@@ -73,6 +74,7 @@ impl App {
             dialog: RefCell::default(),
             kept: RefCell::default(),
             heading: RefCell::default(),
+            restore_notice: RefCell::default(),
             closed: RefCell::default(),
             has_tray: tray::start(),
         });
@@ -128,10 +130,7 @@ impl App {
     }
 
     fn saving_settings(&self) -> bool {
-        self.main
-            .borrow()
-            .as_ref()
-            .is_some_and(|main| main.saving_settings())
+        self.main.borrow().as_ref().is_some_and(|main| main.saving_settings())
     }
 
     pub fn settings_finished(&self, saved: bool) {
@@ -148,11 +147,7 @@ impl App {
         let Some(application) = self.window.application() else {
             return;
         };
-        let open = self
-            .dialog
-            .borrow()
-            .as_ref()
-            .and_then(|dialog| dialog.edit());
+        let open = self.dialog.borrow().as_ref().and_then(|dialog| dialog.edit());
         let kept = self.kept.borrow();
         let Some(edit) = open.as_ref().or(kept.as_ref()) else {
             return self.quit_app(&application);
@@ -194,10 +189,7 @@ impl App {
         let this = Rc::clone(self);
         events.connect_event(move |_, event| {
             use gdk::EventType::{ButtonPress, KeyPress, MotionNotify, Scroll, TouchBegin};
-            let is_use = matches!(
-                event.event_type(),
-                ButtonPress | KeyPress | MotionNotify | Scroll | TouchBegin
-            );
+            let is_use = matches!(event.event_type(), ButtonPress | KeyPress | MotionNotify | Scroll | TouchBegin);
             if is_use {
                 this.last_use.set(now());
             }
@@ -216,19 +208,11 @@ impl App {
             let changed = Some("ActiveChanged");
             // The subscription ends with the process.
             #[allow(deprecated)]
-            bus.signal_subscribe(
-                None,
-                Some(interface),
-                changed,
-                None,
-                None,
-                flags,
-                move |_, _, _, _, _, active| {
-                    if active.child_value(0).get::<bool>() == Some(true) {
-                        this.sign_out();
-                    }
-                },
-            );
+            bus.signal_subscribe(None, Some(interface), changed, None, None, flags, move |_, _, _, _, _, active| {
+                if active.child_value(0).get::<bool>() == Some(true) {
+                    this.sign_out();
+                }
+            });
         }
     }
 
@@ -250,7 +234,8 @@ impl App {
             let screen = match state {
                 Ok(State::None) => sign_in::no_vault(&this),
                 Ok(state) => {
-                    let heading = was_signed_in.then(|| sign_in::heading(""));
+                    let message = this.restore_notice.borrow().clone();
+                    let heading = (was_signed_in || message.is_some()).then(|| sign_in::heading(if message.is_some() { "Backup restored" } else { "" }));
                     this.heading.replace(heading.clone());
                     this.show_state(state);
                     sign_in::password(&this, heading.as_ref(), this.kept.borrow().as_ref())
@@ -266,6 +251,9 @@ impl App {
 
     /// The popup can unlock the vault while this window is signed out.
     fn show_state(&self, state: State) {
+        if self.restore_notice.borrow().is_some() {
+            return;
+        }
         if let Some(heading) = &*self.heading.borrow() {
             heading.set_label(match state {
                 State::Locked => "The vault locked",
@@ -291,6 +279,7 @@ impl App {
     }
 
     async fn signed_in(self: &Rc<Self>, password: Secret) -> Result<()> {
+        self.restore_notice.take();
         self.password.replace(Some(password));
         self.last_use.set(now());
         let main = Main::new(self);
@@ -338,6 +327,7 @@ impl App {
         if self.password.take().is_none() {
             return;
         }
+        self.restore_notice.take();
         self.main.take();
         self.close_after_settings.set(false);
         if let Some(dialog) = self.dialog.take() {
@@ -363,10 +353,7 @@ impl App {
             }
             return;
         }
-        let Ok(State::Unlocked {
-            gui_sign_out_minutes: limit,
-        }) = state
-        else {
+        let Ok(State::Unlocked { gui_sign_out_minutes: limit }) = state else {
             return self.sign_out();
         };
         let limit = limit.map(|minutes| Duration::from_secs(60 * u64::from(minutes)));
@@ -386,10 +373,7 @@ impl App {
     }
 
     /// Sends a request that may need the password. The answer can sign the User out.
-    pub async fn send(
-        self: &Rc<Self>,
-        build: impl FnOnce(Option<Secret>) -> Request,
-    ) -> Result<Reply> {
+    pub async fn send(self: &Rc<Self>, build: impl FnOnce(Option<Secret>) -> Request) -> Result<Reply> {
         let password = self.password.borrow().clone();
         match daemon::send(build(password)).await {
             Ok(Reply::Need(Need::Unlock)) => {
@@ -403,6 +387,26 @@ impl App {
             }
             answer => answer,
         }
+    }
+
+    pub fn restored_backup(self: &Rc<Self>, notice: String) {
+        self.password.take();
+        self.main.take();
+        self.dialog.take();
+        while let Some(dialog) = self.window.visible_dialog() {
+            dialog.force_close();
+        }
+        self.restore_notice.replace(Some(notice));
+        self.show_start(false);
+        self.window.present();
+    }
+
+    pub fn restore_notice(&self) -> Option<String> {
+        self.restore_notice.borrow().clone()
+    }
+
+    pub fn secret_count(&self) -> Option<usize> {
+        self.main.borrow().as_ref().map(|main| main.secret_count())
     }
 
     pub fn reload(self: &Rc<Self>) {
@@ -420,9 +424,7 @@ impl App {
     /// The ask mode and the approvals of a secret, as the list shows them.
     pub fn stored(&self, name: &str) -> (Mode, Vec<Mapping>) {
         let main = self.main.borrow();
-        main.as_ref().map_or((Mode::Always, Vec::new()), |main| {
-            (main.mode(name), main.held(name))
-        })
+        main.as_ref().map_or((Mode::Always, Vec::new()), |main| (main.mode(name), main.held(name)))
     }
 
     pub fn toast(&self, text: &str) {
@@ -432,7 +434,7 @@ impl App {
         self.toasts.add_toast(toast.timeout(3).build());
     }
 
-    pub fn copy(self: &Rc<Self>, value: &Secret, name: &str) {
+    pub fn copy(self: &Rc<Self>, value: &Secret) {
         let clipboard = self.window.clipboard();
         clipboard.set_text(value);
         let copied = value.clone();
@@ -456,15 +458,12 @@ impl App {
                 }
             });
         });
-        self.toast(&format!(
-            "Copied the value of {name}. It clears after 30 seconds."
-        ));
+        self.toast("Copied. Clears after 30 seconds.");
     }
 
     pub fn copy_name(&self, name: &str) {
         self.window.clipboard().set_text(name);
-        self.clipboard_generation
-            .set(self.clipboard_generation.get().wrapping_add(1));
+        self.clipboard_generation.set(self.clipboard_generation.get().wrapping_add(1));
         self.clipboard_value.take();
         self.toast(&format!("Copied the name {name}"));
     }

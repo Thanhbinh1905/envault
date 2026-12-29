@@ -11,9 +11,7 @@ use envault::{
 };
 use gtk::gio;
 
-async fn blocking<T: Send + 'static>(
-    work: impl FnOnce() -> Result<T> + Send + 'static,
-) -> Result<T> {
+async fn blocking<T: Send + 'static>(work: impl FnOnce() -> Result<T> + Send + 'static) -> Result<T> {
     let done = gio::spawn_blocking(work).await;
     done.unwrap_or_else(|_| Err(Error::general("the request failed")))
 }
@@ -62,6 +60,10 @@ pub async fn backup_is_old() -> Result<bool> {
     blocking(files::backup_is_old).await
 }
 
+pub async fn last_backup_unix() -> Result<Option<u64>> {
+    blocking(files::last_backup_unix).await
+}
+
 pub async fn is_installed() -> Result<bool> {
     blocking(install::is_enabled).await
 }
@@ -80,9 +82,7 @@ pub async fn ensure_installed() -> Result<()> {
         }
         let problem = String::from_utf8_lossy(&output.stderr);
         let problem = problem.trim();
-        Err(Error::unreachable(
-            problem.strip_prefix("envault: ").unwrap_or(problem),
-        ))
+        Err(Error::unreachable(problem.strip_prefix("envault: ").unwrap_or(problem)))
     })
     .await
 }

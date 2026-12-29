@@ -312,18 +312,25 @@ fn new_passwords_need_twelve_characters_and_status_warns_about_old_backups() {
     let (code, screen) = lab.typed("set shop/KEY", &["sk_fake", "short"]);
     assert_eq!(code, 78, "{screen}");
     assert!(screen.contains("at least 12 characters"), "{screen}");
-    assert!(screen.contains("maple-river-copper"), "{screen}");
+    assert!(screen.contains("three unrelated words"), "{screen}");
     assert!(!lab.vault().exists());
 
-    lab.succeeds(
+    let (code, screen) = lab.typed(
         "set shop/KEY",
         &["sk_fake", "maple-river-copper", "maple-river-copper"],
     );
-    let (code, screen) = lab.typed("password", &["maple-river-copper", "short"]);
+    assert_eq!(code, 78, "{screen}");
+    assert!(screen.contains("published example"), "{screen}");
+    assert!(!lab.vault().exists());
+    lab.succeeds(
+        "set shop/KEY",
+        &["sk_fake", "forest-river-copper", "forest-river-copper"],
+    );
+    let (code, screen) = lab.typed("password", &["forest-river-copper", "short"]);
     assert_eq!(code, 78, "{screen}");
     assert!(screen.contains("at least 12 characters"), "{screen}");
     assert!(
-        lab.succeeds("show shop/KEY", &["maple-river-copper"])
+        lab.succeeds("show shop/KEY", &["forest-river-copper"])
             .contains("sk_fake")
     );
 
@@ -357,19 +364,34 @@ fn a_backup_brings_a_deleted_vault_back() {
     );
     lab.succeeds("set shop/OTHER", &["another"]);
     let old_vault = fs::read(lab.vault()).unwrap();
-    lab.succeeds("restore copy.age", &["copper-river-maple"]);
-    let recovery = lab
-        .home
-        .join(".local/share/envault/vault.age.before-restore");
-    let preserved = fs::read(&recovery).unwrap();
-    assert_eq!(preserved, old_vault);
-    let restored = fs::read(lab.vault()).unwrap();
-    let (code, screen) = lab.typed("restore copy.age", &["copper-river-maple"]);
-    assert_eq!(code, 78, "{screen}");
-    assert!(screen.contains("before-restore"), "{screen}");
-    assert!(screen.contains("Nothing was changed."), "{screen}");
-    assert_eq!(fs::read(&recovery).unwrap(), preserved);
-    assert_eq!(fs::read(lab.vault()).unwrap(), restored);
+    let first = lab.succeeds("restore copy.age", &["copper-river-maple"]);
+    let first_path = first
+        .split("The previous vault is saved at ")
+        .nth(1)
+        .and_then(|text| text.split(". The vault is locked.").next())
+        .expect("first restore reports its recovery file");
+    let first_path = Path::new(first_path);
+    assert!(first_path.exists(), "{first}");
+    assert_eq!(fs::read(first_path).unwrap(), old_vault);
+    let second = lab.succeeds("restore copy.age", &["copper-river-maple"]);
+    let second_path = second
+        .split("The previous vault is saved at ")
+        .nth(1)
+        .and_then(|text| text.split(". The vault is locked.").next())
+        .expect("second restore reports its recovery file");
+    assert_ne!(first_path, Path::new(second_path));
+    assert!(Path::new(second_path).exists(), "{second}");
+    lab.succeeds(
+        &format!("restore {}", first_path.display()),
+        &["copper-river-maple"],
+    );
+    assert!(
+        lab.succeeds("show shop/OTHER", &["copper-river-maple"])
+            .contains("another")
+    );
+    let names = lab.list();
+    assert!(names.contains("shop/KEY"), "{names}");
+    assert!(names.contains("shop/OTHER"), "{names}");
     assert!(
         lab.succeeds("show shop/KEY", &["copper-river-maple"])
             .contains("sk_fake")
@@ -382,7 +404,9 @@ fn a_backup_brings_a_deleted_vault_back() {
     let (code, screen) = lab.typed("restore damaged.age", &["copper-river-maple"]);
     assert_eq!(code, 78, "{screen}");
     assert_eq!(fs::read(lab.vault()).unwrap(), vault);
-    assert_eq!(lab.list(), "shop/KEY  always\n");
+    let names = lab.list();
+    assert!(names.contains("shop/KEY"), "{names}");
+    assert!(names.contains("shop/OTHER"), "{names}");
 }
 
 #[test]
@@ -436,11 +460,17 @@ fn a_failed_restore_removes_its_recovery_copy() {
     assert_ne!(code, 0, "{screen}");
     assert!(screen.contains("cannot write"), "{screen}");
     assert_eq!(fs::read(lab.vault()).unwrap(), old_vault);
-    assert!(
-        !lab.home
-            .join(".local/share/envault/vault.age.before-restore")
-            .exists()
-    );
+    let recovery_files = fs::read_dir(lab.home.join(".local/share/envault"))
+        .unwrap()
+        .filter_map(|entry| entry.ok())
+        .filter(|entry| {
+            entry
+                .file_name()
+                .to_string_lossy()
+                .contains("before-restore")
+        })
+        .count();
+    assert_eq!(recovery_files, 0);
 }
 
 #[test]

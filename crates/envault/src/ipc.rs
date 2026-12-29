@@ -7,6 +7,7 @@ use std::{
         fd::{AsRawFd, FromRawFd, OwnedFd},
         unix::net::UnixStream,
     },
+    path::PathBuf,
 };
 
 use nix::{
@@ -142,6 +143,8 @@ pub enum Reply {
     Restored {
         secrets: usize,
         kept_old: bool,
+        #[serde(default)]
+        kept_path: Option<PathBuf>,
     },
     Need(Need),
     Failed(Error),

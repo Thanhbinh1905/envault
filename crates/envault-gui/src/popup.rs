@@ -79,11 +79,7 @@ pub fn run(id: u64) -> glib::ExitCode {
 
 impl Popup {
     fn new(application: &adw::Application, id: u64) -> Rc<Self> {
-        let window = gtk::Window::builder()
-            .application(application)
-            .title("envault")
-            .resizable(false)
-            .build();
+        let window = gtk::Window::builder().application(application).title("envault").resizable(false).build();
         // GNOME draws no title bar, and the content moves the window instead.
         let bar = gtk::Box::builder().visible(false).build();
         window.set_titlebar(Some(&bar));
@@ -136,9 +132,7 @@ impl Popup {
         use gdk::Key;
         match key {
             Key::Return | Key::KP_Enter | Key::ISO_Enter => true,
-            Key::space | Key::KP_Space => {
-                GtkWindowExt::focus(&self.window).is_some_and(|focus| focus.is::<gtk::Button>())
-            }
+            Key::space | Key::KP_Space => GtkWindowExt::focus(&self.window).is_some_and(|focus| focus.is::<gtk::Button>()),
             _ => false,
         }
     }
@@ -160,10 +154,7 @@ impl Popup {
             return Ok(());
         };
         let reach = if is_locked {
-            Some(
-                "If a secret is set to “Ask once”, Allow lets every command use it until the vault locks."
-                    .to_owned(),
-            )
+            Some("If a secret is set to “Ask once”, Allow lets every command use it until the vault locks.".to_owned())
         } else {
             let Reply::Names(secrets) = daemon::send(Request::List).await? else {
                 return Err(Error::version_mismatch());
@@ -174,8 +165,7 @@ impl Popup {
             return Ok(());
         }
         let (content, ask) = self.build(question, is_locked, reach);
-        self.window
-            .set_child(Some(&gtk::WindowHandle::builder().child(&content).build()));
+        self.window.set_child(Some(&gtk::WindowHandle::builder().child(&content).build()));
         self.fits(&content)?;
         self.window.set_default_widget(Some(&ask.allow));
         // A window that was hidden comes back in its old size otherwise.
@@ -207,12 +197,7 @@ impl Popup {
         Ok(())
     }
 
-    fn build(
-        self: &Rc<Self>,
-        question: Question,
-        is_locked: bool,
-        reach: Option<String>,
-    ) -> (gtk::Widget, Rc<Ask>) {
+    fn build(self: &Rc<Self>, question: Question, is_locked: bool, reach: Option<String>) -> (gtk::Widget, Rc<Ask>) {
         let hides_names = !question.unresolved.is_empty();
         let count = question.secrets.len();
         let title = match count {
@@ -241,13 +226,7 @@ impl Popup {
         let foot = kit::row(10, &[deny.upcast_ref(), allow.upcast_ref()]);
         foot.set_homogeneous(true);
 
-        let content = kit::column(
-            0,
-            &[
-                kit::class(head, "head").upcast_ref(),
-                wiring(&question).upcast_ref(),
-            ],
-        );
+        let content = kit::column(0, &[kit::class(head, "head").upcast_ref(), wiring(&question).upcast_ref()]);
         // After the unlock the question comes again, with the names.
         if let Some(reach) = reach.filter(|_| !hides_names) {
             content.append(&kit::class(kit::wrapped(&reach, ""), "reach"));
@@ -278,11 +257,7 @@ impl Popup {
             allow_text,
         };
         // Long lines must wrap instead of making the window wider.
-        let content = adw::Clamp::builder()
-            .maximum_size(WIDTH)
-            .tightening_threshold(WIDTH)
-            .child(&content)
-            .build();
+        let content = adw::Clamp::builder().maximum_size(WIDTH).tightening_threshold(WIDTH).child(&content).build();
         (content.upcast(), Rc::new(ask))
     }
 
@@ -378,9 +353,7 @@ fn reach(question: &Question, secrets: &[(String, Mode)]) -> Option<String> {
         1 => once.concat(),
         many => format!("{} and {}", once[..many - 1].join(", "), once[many - 1]),
     };
-    Some(format!(
-        "Allow lets every command use {what} until the vault locks."
-    ))
+    Some(format!("Allow lets every command use {what} until the vault locks."))
 }
 
 fn key_button(text: &gtk::Label, key: &str, classes: &str) -> gtk::Button {
@@ -417,13 +390,7 @@ fn wiring(question: &Question) -> gtk::Overlay {
     }
     let left = kit::label("Secret", "lab");
     left.set_hexpand(true);
-    let heads = kit::row(
-        0,
-        &[
-            left.upcast_ref(),
-            kit::label("Variable", "lab").upcast_ref(),
-        ],
-    );
+    let heads = kit::row(0, &[left.upcast_ref(), kit::label("Variable", "lab").upcast_ref()]);
     heads.set_margin_start(26);
     heads.set_margin_end(46);
     heads.set_margin_bottom(4);
@@ -438,22 +405,11 @@ fn wiring(question: &Question) -> gtk::Overlay {
     );
     let panel = kit::class(panel, "panel");
     panel.set_margin_top(22);
-    let body = kit::column(
-        0,
-        &[heads.upcast_ref(), grid.upcast_ref(), panel.upcast_ref()],
-    );
-    let drawing = gtk::DrawingArea::builder()
-        .can_target(false)
-        .css_classes(["okw"])
-        .build();
+    let body = kit::column(0, &[heads.upcast_ref(), grid.upcast_ref(), panel.upcast_ref()]);
+    let drawing = gtk::DrawingArea::builder().can_target(false).css_classes(["okw"]).build();
     drawing.set_draw_func(move |area, context, width, _| {
         let color = area.color();
-        context.set_source_rgba(
-            color.red().into(),
-            color.green().into(),
-            color.blue().into(),
-            color.alpha().into(),
-        );
+        context.set_source_rgba(color.red().into(), color.green().into(), color.blue().into(), color.alpha().into());
         if draw_wires(area, context, f64::from(width) - 26.0, &ends, &panel).is_none() {
             eprintln!("envault-gui: cannot draw the lines of the popup");
         }
@@ -464,13 +420,7 @@ fn wiring(question: &Question) -> gtk::Overlay {
     overlay
 }
 
-fn draw_wires(
-    area: &gtk::DrawingArea,
-    context: &cairo::Context,
-    bus: f64,
-    ends: &[(gtk::Label, gtk::Label)],
-    panel: &gtk::Box,
-) -> Option<()> {
+fn draw_wires(area: &gtk::DrawingArea, context: &cairo::Context, bus: f64, ends: &[(gtk::Label, gtk::Label)], panel: &gtk::Box) -> Option<()> {
     let place = |widget: &gtk::Widget| {
         let bounds = widget.compute_bounds(area)?;
         let left = f64::from(bounds.x());

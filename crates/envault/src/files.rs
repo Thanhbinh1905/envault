@@ -41,22 +41,24 @@ pub fn vault_path() -> Result<PathBuf> {
     Ok(home()?.join(DATA_DIR).join("vault.age"))
 }
 
+pub fn last_backup_unix() -> Result<Option<u64>> {
+    let marker = home()?.join(DATA_DIR).join("last-backup");
+    match fs::read_to_string(marker) {
+        Ok(value) => Ok(value.trim().parse().ok()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(Error::general(format!("cannot read backup date: {error}"))),
+    }
+}
+
 pub fn backup_is_old() -> Result<bool> {
-    let vault = vault_path()?;
-    if !vault.try_exists()? {
+    if !vault_path()?.try_exists()? {
         return Ok(false);
     }
-    let marker = home()?.join(DATA_DIR).join("last-backup");
-    let saved = match fs::read_to_string(marker) {
-        Ok(value) => value.trim().parse::<u64>().ok(),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
-        Err(error) => return Err(Error::general(format!("cannot read backup date: {error}"))),
-    };
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_err(|error| Error::general(format!("cannot read system time: {error}")))?
         .as_secs();
-    Ok(saved.is_none_or(|saved| now.saturating_sub(saved) > 7 * 24 * 60 * 60))
+    Ok(last_backup_unix()?.is_none_or(|saved| now.saturating_sub(saved) > 7 * 24 * 60 * 60))
 }
 
 pub(crate) fn clear_backup_date() -> Result<()> {
@@ -150,6 +152,47 @@ pub fn replace(path: &Path, bytes: &[u8]) -> io::Result<()> {
 /// Gives the current file a second name without a moment where `path` is missing.
 pub fn keep_copy(path: &Path, copy: &Path) -> io::Result<()> {
     fs::hard_link(path, copy)
+}
+
+pub fn keep_dated_copy(path: &Path) -> io::Result<PathBuf> {
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_err(io::Error::other)?
+        .as_secs();
+    let seconds = nix::libc::time_t::try_from(stamp).map_err(io::Error::other)?;
+    let mut local = std::mem::MaybeUninit::<nix::libc::tm>::uninit();
+    let converted = unsafe { nix::libc::localtime_r(&seconds, local.as_mut_ptr()) };
+    if converted.is_null() {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: localtime_r returned a pointer to the initialized `local` value.
+    let local = unsafe { local.assume_init() };
+    let date = format!(
+        "{:04}-{:02}-{:02}-{:02}{:02}{:02}",
+        local.tm_year + 1900,
+        local.tm_mon + 1,
+        local.tm_mday,
+        local.tm_hour,
+        local.tm_min,
+        local.tm_sec
+    );
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    let mut suffix = 0_u64;
+    loop {
+        let ending = if suffix == 0 {
+            String::new()
+        } else {
+            format!("-{suffix}")
+        };
+        let copy = path.with_file_name(format!("{name}.before-restore-{date}{ending}.age"));
+        match keep_copy(path, &copy) {
+            Ok(()) => return Ok(copy),
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+                suffix = suffix.checked_add(1).ok_or(error)?;
+            }
+            Err(error) => return Err(error),
+        }
+    }
 }
 
 pub fn sibling(path: &Path, suffix: &str) -> PathBuf {

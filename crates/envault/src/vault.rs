@@ -682,31 +682,28 @@ impl Vault {
         })?;
         let kept_old = files::read_optional(&self.path)?.is_some();
         self.create_folder()?;
-        if kept_old {
-            let copy = files::sibling(&self.path, ".before-restore");
-            files::keep_copy(&self.path, &copy).map_err(|error| {
-                if error.kind() == std::io::ErrorKind::AlreadyExists {
-                    Error::needs_fix(format!(
-                        "the previous vault is still saved at {}. Move it before restoring again. Nothing was changed.",
-                        copy.display()
-                    ))
-                } else {
-                    Error::file("keep the old vault as", &copy, error)
-                }
-            })?;
-        }
+        let recovery = if kept_old {
+            Some(files::keep_dated_copy(&self.path).map_err(|error| {
+                Error::file(
+                    "keep the previous vault as",
+                    &files::sibling(&self.path, ".before-restore-<date>.age"),
+                    error,
+                )
+            })?)
+        } else {
+            None
+        };
         if let Err(error) = files::replace(&self.path, backup) {
             let write_error = Error::file("write", &self.path, error);
-            if kept_old {
-                let copy = files::sibling(&self.path, ".before-restore");
-                if let Err(cleanup) = files::remove_if_present(&copy) {
-                    return Err(Error::general(format!(
-                        "{}; cannot remove the unused recovery copy {}: {cleanup}",
-                        write_error.message,
-                        copy.display()
-                    ))
-                    .into());
-                }
+            if let Some(copy) = &recovery
+                && let Err(cleanup) = files::remove_if_present(copy)
+            {
+                return Err(Error::general(format!(
+                    "{}; cannot remove the unused recovery copy {}: {cleanup}",
+                    write_error.message,
+                    copy.display()
+                ))
+                .into());
             }
             return Err(write_error.into());
         }
@@ -716,7 +713,8 @@ impl Vault {
         })?;
         Ok(Reply::Restored {
             secrets: content.secrets.len(),
-            kept_old,
+            kept_old: recovery.is_some(),
+            kept_path: recovery,
         })
     }
 
@@ -895,10 +893,15 @@ pub fn check_value(value: &str) -> Result<()> {
     Ok(())
 }
 
-fn check_password(password: &str) -> Result<()> {
+pub fn check_password(password: &str) -> Result<()> {
+    if password == "maple-river-copper" {
+        return Err(Error::needs_fix(
+            "this published example is not a safe password",
+        ));
+    }
     if password.chars().count() < 12 {
         return Err(Error::needs_fix(
-            "the master password needs at least 12 characters. Try three unrelated words, such as maple-river-copper.",
+            "the master password needs at least 12 characters",
         ));
     }
     Ok(())
