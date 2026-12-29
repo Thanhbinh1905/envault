@@ -10,6 +10,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use age::{Encryptor, scrypt};
 use envault::{
     ipc::{self, Reply, Request, Secret},
     vault::Mode,
@@ -221,6 +222,42 @@ fn secrets_survive_a_killed_daemon() {
         .output()
         .unwrap();
     assert_eq!(other_sandbox.stdout, b"shop/KEY  always\n");
+}
+
+#[test]
+fn a_vault_from_a_newer_format_is_not_reported_as_damaged() {
+    let lab = Lab::new("newer-format");
+    let seal = |plain: &[u8]| {
+        let mut recipient = scrypt::Recipient::new("pass".into());
+        recipient.set_work_factor(10);
+        let encryptor =
+            Encryptor::with_recipients(std::iter::once(&recipient as &dyn age::Recipient)).unwrap();
+        let mut sealed = Vec::new();
+        let mut writer = encryptor.wrap_output(&mut sealed).unwrap();
+        writer.write_all(plain).unwrap();
+        writer.finish().unwrap();
+        sealed
+    };
+
+    fs::write(
+        lab.vault(),
+        seal(br#"{"format":2,"settings":{},"secrets":{},"items":{}}"#),
+    )
+    .unwrap();
+    let (code, screen) = lab.typed("unlock", &["pass"]);
+    assert_eq!(code, 78, "{screen}");
+    assert!(
+        screen.contains("this vault was made by a newer envault. Update envault to open it."),
+        "{screen}"
+    );
+
+    fs::write(lab.vault(), seal(b"not json")).unwrap();
+    let (code, screen) = lab.typed("unlock", &["pass"]);
+    assert_eq!(code, 78, "{screen}");
+    assert!(
+        screen.contains("the file is damaged or is not an envault vault"),
+        "{screen}"
+    );
 }
 
 #[test]
