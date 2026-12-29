@@ -331,28 +331,30 @@ fn backup_vault(app: &Rc<App>) {
 }
 
 fn backup_failed(app: &Rc<App>, path: std::path::PathBuf, error: daemon::BackupError) {
-    let (date_not_saved, error) = match error {
-        daemon::BackupError::Other(error) => (false, error),
-        daemon::BackupError::Date(error) => (true, error),
+    let (heading, body, action) = match error {
+        daemon::BackupError::Other(error) => (
+            "Backup not created",
+            format!(
+                "No backup was made. {} Check that the vault is available and the destination is writable, then try again.",
+                kit::sentence(&error.message)
+            ),
+            "Try again",
+        ),
+        daemon::BackupError::Date(error) => (
+            "Backup date not saved",
+            format!(
+                "The backup was written to {}, but its date could not be recorded: {}",
+                path.display(),
+                kit::sentence(&error.message)
+            ),
+            "Close",
+        ),
     };
-    let heading = if date_not_saved { "Backup date not saved" } else { "Backup not created" };
-    let body = if date_not_saved {
-        format!(
-            "The backup was written to {}, but its date could not be recorded: {}",
-            path.display(),
-            kit::sentence(&error.message)
-        )
-    } else {
-        format!(
-            "No backup was made at {}. {} Choose another location.",
-            path.display(),
-            kit::sentence(&error.message)
-        )
-    };
-    let alert = kit::alert(heading, &body, "Choose another location");
-    alert.set_response_label("cancel", "Close");
-    let retry_app = Rc::clone(app);
-    alert.connect_response(Some("ok"), move |_, _| backup_vault(&retry_app));
+    let alert = kit::alert(heading, &body, action);
+    if action == "Try again" {
+        let retry_app = Rc::clone(app);
+        alert.connect_response(Some("ok"), move |_, _| backup_vault(&retry_app));
+    }
     alert.present(Some(&app.window));
 }
 
