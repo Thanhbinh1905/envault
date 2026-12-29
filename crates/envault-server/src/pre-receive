@@ -1,0 +1,23 @@
+#!/bin/sh
+set -eu
+
+reject() {
+    printf '%s\n' "$1" >&2
+    exit 1
+}
+
+while read -r old new ref; do
+    [ "$ref" = refs/heads/main ] || reject 'Only main accepts pushes.'
+    case "$new" in
+        *[!0]*) ;;
+        *) reject 'Deleting main is not allowed.' ;;
+    esac
+    case "$old" in
+        *[!0]*) commits=$(git rev-list "$old..$new") ;;
+        *) commits=$(git rev-list "$new") ;;
+    esac
+    for commit in $commits; do
+        tree=$(git ls-tree --format='%(objectmode) %(objecttype) %(path)' "$commit")
+        [ "$tree" = '100644 blob vault.age' ] || reject 'Every commit must contain only vault.age.'
+    done
+done

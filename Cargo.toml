@@ -1,6 +1,6 @@
 [workspace]
-members = ["crates/envault", "crates/envault-gui"]
-default-members = ["crates/envault"]
+members = ["crates/envault", "crates/envault-gui", "crates/envault-server"]
+default-members = ["crates/envault", "crates/envault-server"]
 resolver = "3"
 
 [workspace.package]
