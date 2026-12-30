@@ -1,4 +1,4 @@
-use std::{path::PathBuf, rc::Rc};
+use std::{cell::Cell, path::PathBuf, rc::Rc};
 
 use adw::prelude::*;
 use envault::{
@@ -52,7 +52,7 @@ pub fn create(app: &Rc<App>) {
             kit::show_problem(&problem, "The passwords differ.");
             return kit::retry(&repeat);
         }
-        let (app, busy, problem) = (Rc::clone(&this), busy.clone(), problem.clone());
+        let (app, busy, problem, input) = (Rc::clone(&this), busy.clone(), problem.clone(), input.clone());
         kit::show_problem(&problem, "");
         busy.set(true, "Creating your vault…");
         sheet.set_can_close(false);
@@ -84,6 +84,7 @@ pub fn create(app: &Rc<App>) {
                         busy.set(false, "");
                         sheet.set_can_close(true);
                         kit::show_problem(&problem, &kit::sentence(&error.message));
+                        kit::retry(&input);
                     }
                 }
             }
@@ -149,12 +150,14 @@ pub async fn finish(app: &Rc<App>, restored: bool, warning: Option<&str>) {
     let actions = kit::row(8, &[kit::spacer().upcast_ref(), skip.upcast_ref(), next.upcast_ref()]);
     form.append(&actions);
     let busy = busy_form(&dialog, &form);
-    let (this, sheet) = (Rc::clone(app), dialog.downgrade());
-    skip.connect_clicked(move |_| {
-        if let Some(sheet) = sheet.upgrade() {
-            advance(&this, &sheet);
+    dialog.set_default_widget(Some(&next));
+    let this = Rc::clone(app);
+    dialog.connect_closed(move |_| {
+        if this.is_signed_in() {
+            add_secrets(&this);
         }
     });
+    close_on_click(&skip, &dialog);
     let (this, sheet) = (Rc::clone(app), dialog.downgrade());
     next.connect_clicked(move |next| {
         let Some(sheet) = sheet.upgrade() else { return };
@@ -182,8 +185,10 @@ pub async fn finish(app: &Rc<App>, restored: bool, warning: Option<&str>) {
                         kit::show_problem(problem, error);
                     }
                 }
+                this.reload();
                 if !failed {
-                    return advance(&this, &sheet);
+                    sheet.force_close();
+                    return;
                 }
             } else {
                 this.toast("Couldn't save these choices.");
@@ -192,25 +197,20 @@ pub async fn finish(app: &Rc<App>, restored: bool, warning: Option<&str>) {
             sheet.set_can_close(true);
             next.set_label("Try again");
             skip.set_visible(true);
+            next.grab_focus();
         });
     });
     dialog.present(Some(&app.window));
 }
 
-fn advance(app: &Rc<App>, dialog: &adw::Dialog) {
-    dialog.force_close();
-    if app.is_signed_in() {
-        add_secrets(app);
-    }
-}
-
 fn add_secrets(app: &Rc<App>) {
     let dialog = adw::Dialog::builder().title("Add your secrets").build();
     let heading = kit::label("Add your secrets", "sh");
-    let import = kit::button("Import a .env file", "primary");
+    let (import, hint) = import_action(app, Some(&dialog));
     let add = kit::button("Add a secret", "ghost");
     let later = kit::button("Go to Secrets", "link");
-    let form = kit::column(12, &[heading.upcast_ref(), import.upcast_ref(), add.upcast_ref(), later.upcast_ref()]);
+    let from_file = kit::column(6, &[import.upcast_ref(), hint.upcast_ref()]);
+    let form = kit::column(12, &[heading.upcast_ref(), from_file.upcast_ref(), add.upcast_ref(), later.upcast_ref()]);
     kit::fill_dialog(&dialog, &form);
     let (app_for_add, sheet) = (Rc::clone(app), dialog.downgrade());
     add.connect_clicked(move |_| {
@@ -220,39 +220,42 @@ fn add_secrets(app: &Rc<App>) {
         }
     });
     close_on_click(&later, &dialog);
-    let (app_for_import, sheet) = (Rc::clone(app), dialog.downgrade());
-    import.connect_clicked(move |import| {
-        let Some(sheet) = sheet.upgrade() else { return };
-        import.set_sensitive(false);
-        let (app, button) = (Rc::clone(&app_for_import), import.clone());
-        glib::spawn_future_local(async move {
-            let picker = gtk::FileDialog::builder().title("Choose a .env file").build();
-            let path = match picker.open_future(Some(&app.window)).await {
-                Ok(file) => file.path(),
-                Err(error) if settings::dialog_cancelled(&error) => {
-                    button.set_sensitive(true);
-                    return;
-                }
-                Err(_) => {
-                    button.set_sensitive(true);
-                    return app.toast("Couldn't open the file picker.");
-                }
-            };
-            button.set_sensitive(true);
-            if !app.is_signed_in() || !sheet.is_mapped() {
-                return;
-            }
-            let Some(path) = path else {
-                return app.toast("Choose a local .env file.");
-            };
-            sheet.force_close();
-            import_file(&app, path);
-        });
-    });
     dialog.present(Some(&app.window));
 }
 
-fn import_file(app: &Rc<App>, path: PathBuf) {
+pub fn import_action(app: &Rc<App>, onboarding: Option<&adw::Dialog>) -> (gtk::Button, gtk::Label) {
+    let import = kit::button("Import a .env file", "primary");
+    let hint = kit::wrapped("Press Ctrl+H in the file window to show .env files.", "dim caption");
+    let (app, onboarding) = (Rc::clone(app), onboarding.map(|dialog| dialog.downgrade()));
+    import.connect_clicked(move |import| {
+        import.set_sensitive(false);
+        let (app, button, sheet) = (Rc::clone(&app), import.clone(), onboarding.as_ref().and_then(glib::WeakRef::upgrade));
+        glib::spawn_future_local(async move {
+            let picker = gtk::FileDialog::builder().title("Choose a .env file").initial_folder(&gtk::gio::File::for_path(glib::home_dir())).build();
+            let picked = picker.open_future(Some(&app.window)).await;
+            button.set_sensitive(true);
+            if !app.is_signed_in() || !button.is_mapped() {
+                return;
+            }
+            button.grab_focus();
+            let path = match picked {
+                Ok(file) => file.path(),
+                Err(error) if settings::dialog_cancelled(&error) => return,
+                Err(_) => return app.toast("Couldn't open the file picker."),
+            };
+            let Some(path) = path else {
+                return app.toast("Choose a local .env file.");
+            };
+            if let Some(sheet) = &sheet {
+                sheet.force_close();
+            }
+            import_file(&app, path, sheet.is_some());
+        });
+    });
+    (import, hint)
+}
+
+fn import_file(app: &Rc<App>, path: PathBuf, onboarding: bool) {
     let dialog = adw::Dialog::builder().title("Import a .env file").build();
     let name = path.file_name().unwrap_or_default().to_string_lossy();
     let heading = kit::label("Import a .env file", "sh");
@@ -264,11 +267,20 @@ fn import_file(app: &Rc<App>, path: PathBuf) {
     let problem = kit::problem();
     let import = kit::button("Import secrets", "primary");
     let back = kit::button("Back", "ghost");
-    let (this, sheet) = (Rc::clone(app), dialog.downgrade());
-    back.connect_clicked(move |_| {
-        if let Some(sheet) = sheet.upgrade() {
-            advance(&this, &sheet);
-        }
+    close_on_click(&back, &dialog);
+    let imported = Rc::new(Cell::new(false));
+    if onboarding {
+        let (this, imported) = (Rc::clone(app), Rc::clone(&imported));
+        dialog.connect_closed(move |_| {
+            if !imported.get() && this.is_signed_in() {
+                add_secrets(&this);
+            }
+        });
+    }
+    let feedback = problem.clone();
+    prefix.connect_changed(move |prefix| {
+        prefix.remove_css_class("err");
+        kit::show_problem(&feedback, "");
     });
     let actions = kit::row(8, &[kit::spacer().upcast_ref(), back.upcast_ref(), import.upcast_ref()]);
     let form =
@@ -282,12 +294,15 @@ fn import_file(app: &Rc<App>, path: PathBuf) {
             return;
         }
         let prefix = entry.text().trim().to_owned();
-        if prefix.is_empty() {
-            kit::show_problem(&problem, "Enter a prefix for the imported secrets.");
+        if let Err(error) = vault::check_prefix(&prefix) {
+            entry.add_css_class("err");
+            let message = if prefix.is_empty() { "Enter a prefix for the imported secrets.".to_owned() } else { kit::sentence(&error.message) };
+            kit::show_problem(&problem, &message);
             entry.grab_focus();
             return;
         }
-        let (app, path, busy, problem) = (Rc::clone(&this), path.clone(), busy.clone(), problem.clone());
+        let (app, path, busy, problem, entry, imported) =
+            (Rc::clone(&this), path.clone(), busy.clone(), problem.clone(), entry.clone(), Rc::clone(&imported));
         kit::show_problem(&problem, "");
         busy.set(true, "Importing secrets…");
         sheet.set_can_close(false);
@@ -305,6 +320,7 @@ fn import_file(app: &Rc<App>, path: PathBuf) {
             .await;
             match result {
                 Ok(added) => {
+                    imported.set(true);
                     sheet.force_close();
                     app.reload();
                     app.toast(&match added {
@@ -317,6 +333,7 @@ fn import_file(app: &Rc<App>, path: PathBuf) {
                     busy.set(false, "");
                     sheet.set_can_close(true);
                     kit::show_problem(&problem, &kit::sentence(&error.message));
+                    entry.grab_focus();
                 }
             }
         });

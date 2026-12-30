@@ -16,6 +16,7 @@ use crate::{
     kit,
     secret::Dialog,
     settings::Page as SettingsPage,
+    setup,
     tree::{self, Kind, Node},
 };
 
@@ -97,8 +98,17 @@ impl Main {
         let search = self.search.clone();
         clear.connect_clicked(move |_| search.set_text(""));
         self.nothing.set_xalign(0.5);
+        let no_secrets = kit::label("The vault holds no secrets", "dim");
+        no_secrets.set_xalign(0.5);
         let nothing = kit::column(4, &[self.nothing.upcast_ref(), clear.upcast_ref()]);
         nothing.set_valign(gtk::Align::Center);
+        let (import, hint) = setup::import_action(&self.app, None);
+        import.set_halign(gtk::Align::Center);
+        hint.set_justify(gtk::Justification::Center);
+        let empty = kit::column(8, &[no_secrets.upcast_ref(), import.upcast_ref(), hint.upcast_ref()]);
+        empty.set_halign(gtk::Align::Center);
+        empty.set_valign(gtk::Align::Center);
+        self.results.add_named(&empty, Some("empty"));
         self.results.add_named(&self.scroller, Some("list"));
         self.results.add_named(&nothing, Some("nothing"));
         self.pages.add_named(&self.results, Some("Secrets"));
@@ -311,11 +321,15 @@ impl Main {
             self.list.add_css_class("flat");
             tree::find(&self.secrets.borrow(), wanted)
         };
-        let page = if nodes.is_empty() { "nothing" } else { "list" };
+        let page = if !nodes.is_empty() {
+            "list"
+        } else if wanted.is_empty() {
+            "empty"
+        } else {
+            "nothing"
+        };
         self.results.set_visible_child_name(page);
-        self.nothing.set_label(&if wanted.is_empty() { "The vault holds no secrets".to_owned() } else { format!("No secret matches “{wanted}”") });
-        let clear = self.nothing.next_sibling();
-        clear.inspect(|clear| clear.set_visible(!wanted.is_empty()));
+        self.nothing.set_label(&format!("No secret matches “{wanted}”"));
 
         let place = self.scroller.vadjustment();
         let top = place.value();

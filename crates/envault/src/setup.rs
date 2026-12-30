@@ -1,4 +1,7 @@
-use std::{env, fs, path::Path};
+use std::{
+    env, fs,
+    path::{Path, PathBuf},
+};
 
 use crate::{
     dotenv,
@@ -38,14 +41,22 @@ impl Agent {
     }
 }
 
-pub fn start_at_login(enabled: bool) -> Result<()> {
+fn autostart_entry() -> Result<PathBuf> {
     let config = env::var_os("XDG_CONFIG_HOME")
         .filter(|path| Path::new(path).is_absolute())
         .map_or_else(
             || files::home().map(|home| home.join(".config")),
             |path| Ok(path.into()),
         )?;
-    let path = config.join("autostart/io.github.thanhbinh1905.envault.desktop");
+    Ok(config.join("autostart/io.github.thanhbinh1905.envault.desktop"))
+}
+
+pub fn starts_at_login() -> Result<bool> {
+    autostart_entry()?.try_exists().map_err(Error::from)
+}
+
+pub fn start_at_login(enabled: bool) -> Result<()> {
+    let path = autostart_entry()?;
     if !enabled {
         return files::remove_if_present(&path)
             .map_err(|error| Error::file("remove", &path, error));
@@ -73,7 +84,7 @@ pub fn start_at_login(enabled: bool) -> Result<()> {
 }
 
 pub fn import_dotenv(path: &Path, prefix: &str) -> Result<Request> {
-    vault::check_name(&format!("{prefix}/EXAMPLE"))?;
+    vault::check_prefix(prefix)?;
     let secrets = dotenv::read(path)?
         .into_iter()
         .filter(|(_, value)| !value.is_empty())

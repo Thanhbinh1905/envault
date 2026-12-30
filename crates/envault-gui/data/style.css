@@ -79,8 +79,8 @@ treeexpander expander { min-width: 18px; min-height: 18px; color: @ev_dim; }
 dialog.sec sheet, dialog.alert sheet { background: @ev_dlg; color: @ev_ink; border-radius: 8px; }
 dialog.sec headerbar { background: none; min-height: 40px; }
 .sec .nm { font-size: 19px; font-weight: 700; }
-.sec switch { border-color: @ev_edge; }
-.sec switch:checked { background: @ev_calmb; border-color: @ev_calmb; }
+.sec switch:not(:checked) { box-shadow: inset 0 0 0 1px @ev_edge; }
+.sec switch:checked { background: @ev_calmb; }
 .sec switch:checked:hover { background: mix(@ev_calmb, @ev_ink, 0.16); }
 .sec switch:focus-visible { outline: 2px solid @ev_calm; outline-offset: 1px; }
 .held { border-top: 1px solid @ev_line; border-bottom: 1px solid @ev_line; min-height: 48px; }

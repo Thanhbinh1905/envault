@@ -54,7 +54,7 @@ To update an app install, run the default `curl` command above again. After remo
 
 ## First run
 
-Open envault from your applications menu. Create a vault on this computer or restore an encrypted backup. After setup, add a secret or import a `.env` file. The app leaves the original `.env` file unchanged and doesn't create an `envault.toml`.
+Open envault from your applications menu. Create a vault on this computer or restore an encrypted backup. After setup, add a secret or import a `.env` file. The app leaves the original `.env` file unchanged and doesn't create an `envault.toml`. You can import another file or change whether envault starts at login in Settings.
 
 On a machine without the app, use the CLI:
 
@@ -97,18 +97,7 @@ Open envault from your applications menu, or run `envault-gui`.
 
 ## Agents
 
-Agents use `envault axi run`, which follows the same ask modes. The app offers to install the [skill](skills/envault/SKILL.md) for Claude Code and Codex during setup. The script installer also installs it. If you add an agent after setup, copy the skill from the `.deb` install:
-
-```sh
-if [ -d "$HOME/.claude" ]; then
-  mkdir -p "$HOME/.claude/skills/envault"
-  cp /usr/share/envault/SKILL.md "$HOME/.claude/skills/envault/SKILL.md"
-fi
-if [ -d "$HOME/.agents" ] || [ -d "$HOME/.codex" ]; then
-  mkdir -p "$HOME/.agents/skills/envault"
-  cp /usr/share/envault/SKILL.md "$HOME/.agents/skills/envault/SKILL.md"
-fi
-```
+Agents use `envault axi run`, which follows the same ask modes. The script installer installs the [skill](skills/envault/SKILL.md) for Claude Code and Codex. In the app, you can install the skill during setup or later in Settings.
 
 Instead of the skill, you can use a session hook. It tells Claude Code, Codex and OpenCode the secret names of the folder when a session starts:
 
