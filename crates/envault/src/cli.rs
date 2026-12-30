@@ -448,8 +448,16 @@ fn list() -> Result<()> {
     };
     if let Ok(Reply::SyncStatus(vaults)) = client::request(&Request::SyncStatus { wait: false }) {
         for (name, state) in vaults {
-            if state == SyncState::Refused {
+            if state != SyncState::Refused {
+                continue;
+            }
+            let prefix = format!("{name}/");
+            if names.iter().any(|(secret, _)| secret.starts_with(&prefix)) {
                 client::warn_refused(&name);
+            } else {
+                eprintln!(
+                    "envault: {name}: refused, and this computer lists no secrets from it. Check the server vault, or connect it again with `envault sync <link or SSH address>`."
+                );
             }
         }
     }

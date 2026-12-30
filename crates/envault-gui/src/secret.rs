@@ -414,13 +414,7 @@ impl Dialog {
         let is_new = matches!(self.name, Name::New(_));
         let value = self.has_new_value().then(|| kit::text(&self.value));
         let mode = (mode != self.stored_mode).then_some(mode);
-        let set = |password: Option<Secret>| Request::Save {
-            name: name.clone(),
-            value: value.clone(),
-            mode,
-            password,
-            new_password: None,
-        };
+        let set = |password: Option<Secret>| Request::Save { name: name.clone(), value: value.clone(), mode, password, new_password: None };
         let reply = if is_new { self.app.store_new(set).await? } else { self.app.send(set).await? };
         match reply {
             Reply::Done | Reply::Replaced => {}
