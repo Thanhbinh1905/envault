@@ -156,8 +156,10 @@ impl Popup {
         let reach = if is_locked {
             Some("If a secret is set to “Ask once”, Allow lets every command use it until the vault locks.".to_owned())
         } else {
-            let Reply::Names(secrets) = daemon::send(Request::List).await? else {
-                return Err(Error::version_mismatch());
+            let secrets = match daemon::send(Request::List).await? {
+                Reply::Names(secrets) => secrets,
+                Reply::AllBlocked => Vec::new(),
+                _ => return Err(Error::version_mismatch()),
             };
             reach(&question, &secrets)
         };
