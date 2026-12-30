@@ -18,7 +18,7 @@ terminal or agent
 
 1. The client opens the current folder, connects to the socket and sends the command, the `-s` entries and the folder's file descriptor.
 2. Without `-s` the daemon reads `envault.toml` through the descriptor. A client in a sandbox can see the folder under another path, and this still finds the right file.
-3. The daemon replaces each `<prefix>/*` with the names in the vault and checks the ask mode of each secret. If no secret needs an answer, it sends the values.
+3. The daemon replaces each `<prefix>/*` with the names in the vault, except blocked ones, and checks the ask mode of each secret. If no secret needs an answer, it sends the values.
 4. Otherwise it stores a request and opens one dialog with `zenity`. The client prints that it waits.
 5. After Allow, a locked vault needs the master password, which the daemon asks for with `pinentry`. With a `<prefix>/*` entry, `pinentry` comes before the dialog, because a locked vault hides the names.
 6. The daemon sends the values to every client that waits for this request.

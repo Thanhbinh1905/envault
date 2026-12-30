@@ -45,7 +45,7 @@ secrets[2]{name,mode}:
   shop/STRIPE_KEY,always
 ```
 
-It never prints values. The modes are `always` (asks on every run), `once` (asks once, then not again until the vault locks) and `never`. On a locked vault it exits 78, because the names are hidden.
+It never prints values. The modes are `always` (asks on every run), `once` (asks once, then not again until the vault locks) and `never`. On a locked vault it exits 78, because the names are hidden. A blocked secret, such as the password of a login, is not listed, no command can use it, and `acme/shop/*` leaves it out. Do not ask the User to unblock it unless the task needs it.
 
 To use a stored secret once, name it with `-s`. To use it in this folder every time, add it to `envault.toml`. Both take these forms:
 
@@ -105,7 +105,7 @@ Usage: envault axi list
 Options:
   -h, --help  Print help
 
-Modes: always (asks on every run), once (asks once until the vault locks), never
+Modes: always (asks on every run), once (asks once until the vault locks), never. Blocked secrets are not listed.
 
 Examples:
   envault axi list

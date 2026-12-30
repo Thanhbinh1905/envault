@@ -15,13 +15,14 @@ const ICON: &[u8] = include_bytes!("../data/io.github.thanhbinh1905.envault.png"
 /// Above `gtk.css` of the User, because a theme there replaces the colors of single widgets.
 const PRIORITY: u32 = gtk::STYLE_PROVIDER_PRIORITY_USER + 100;
 
-pub const MODES: [Mode; 3] = [Mode::Always, Mode::Once, Mode::Never];
+pub const MODES: [Mode; 4] = [Mode::Always, Mode::Once, Mode::Never, Mode::Blocked];
 
 pub fn mode_text(mode: Mode) -> &'static str {
     match mode {
         Mode::Always => "Always ask",
         Mode::Once => "Ask once",
         Mode::Never => "Never ask",
+        Mode::Blocked => "Blocked",
     }
 }
 

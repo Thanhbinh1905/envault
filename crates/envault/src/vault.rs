@@ -10,6 +10,7 @@ use std::{
 use clap::ValueEnum;
 use nix::time::{ClockId, clock_gettime};
 use serde::{Deserialize, Serialize};
+use zeroize::Zeroizing;
 
 use crate::{
     broker::{Key, REQUEST_LIFE},
@@ -29,6 +30,7 @@ const MAX_AUTO_LOCK_MINUTES: u32 = 7 * 24 * 60;
 /// The times after which the app can sign out.
 pub const GUI_SIGN_OUT_MINUTES: [u32; 3] = [5, 15, 60];
 const WRONG_PASSWORD_DELAY: Duration = Duration::from_secs(1);
+const GENERATED_LENGTH: usize = 32;
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ValueEnum)]
 #[serde(rename_all = "lowercase")]
@@ -39,6 +41,8 @@ pub enum Mode {
     Once,
     /// Asks on every run
     Always,
+    /// No command may use it, and `list` hides it
+    Blocked,
 }
 
 impl Mode {
@@ -47,6 +51,7 @@ impl Mode {
             Self::Never => "never",
             Self::Once => "once",
             Self::Always => "always",
+            Self::Blocked => "blocked",
         }
     }
 }
@@ -115,7 +120,7 @@ impl Setting {
 #[serde(deny_unknown_fields)]
 struct Entry {
     value: Secret,
-    mode: StoredMode,
+    mode: Mode,
     #[serde(default)]
     reprompt: bool,
 }
@@ -123,35 +128,65 @@ struct Entry {
 impl Entry {
     fn run_mode(&self, name: &str) -> Result<Mode> {
         match self.mode {
-            StoredMode::Ask(mode) => Ok(mode),
-            StoredMode::Blocked => Err(Error::needs_fix(format!("{name} is blocked"))),
+            Mode::Blocked => Err(Error::needs_fix(format!(
+                "{name} is blocked: no command may use it. The User can change that with \
+                 `envault mode {name} always`."
+            ))),
+            mode => Ok(mode),
         }
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-enum StoredMode {
-    Blocked,
-    #[serde(untagged)]
-    Ask(Mode),
-}
-
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Item {
+pub struct Item {
     #[serde(rename = "type")]
-    kind: ItemType,
-    title: String,
-    sites: Vec<String>,
+    pub kind: ItemType,
+    pub title: String,
+    pub sites: Vec<String>,
 }
 
-#[derive(Clone, Serialize, Deserialize)]
+/// What the secrets directly under a prefix are together.
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ValueEnum)]
 #[serde(rename_all = "kebab-case")]
-enum ItemType {
+pub enum ItemType {
+    /// USERNAME, PASSWORD and TOTP of a web site; starts blocked
     Login,
+    /// PRIVATE_KEY, PUBLIC_KEY and PASSPHRASE
     SshKey,
+    /// NOTE; starts blocked
     Note,
+}
+
+impl ItemType {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Login => "login",
+            Self::SshKey => "ssh-key",
+            Self::Note => "note",
+        }
+    }
+
+    /// The mode of a secret that is new under such an item.
+    pub fn new_mode(self) -> Mode {
+        if self.starts_blocked() {
+            Mode::Blocked
+        } else {
+            Mode::Always
+        }
+    }
+
+    fn starts_blocked(self) -> bool {
+        self != Self::SshKey
+    }
+}
+
+/// The fields of an item that the User gave. The others stay as they are.
+#[derive(Clone, Serialize, Deserialize)]
+pub struct ItemChange {
+    pub kind: Option<ItemType>,
+    pub title: Option<String>,
+    pub sites: Option<Vec<String>>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -210,6 +245,67 @@ impl Content {
         Ok(())
     }
 
+    /// The entry of a name that had no value. Logins and notes start blocked.
+    fn new_entry(&self, name: &str, value: Secret) -> Entry {
+        let item = self.items.get(split_name(name).0);
+        Entry {
+            value,
+            mode: item.map_or(Mode::Always, |item| item.kind.new_mode()),
+            reprompt: false,
+        }
+    }
+
+    /// Creates or changes the record of a prefix. A new login or note blocks the secrets that
+    /// the prefix already holds.
+    fn save_item(&mut self, prefix: &str, change: &ItemChange) -> Result<Reply> {
+        check_prefix(prefix)?;
+        if let Some(name) = &self.name
+            && !sync::under(name, prefix)
+        {
+            return Err(Error::needs_fix(format!(
+                "an item of this server vault needs a prefix such as {name}/shop"
+            )));
+        }
+        let old = self.items.get(prefix);
+        let kind = change.kind.or(old.map(|item| item.kind)).ok_or_else(|| {
+            Error::needs_fix(format!(
+                "{prefix} is not an item yet. Say what it is with `--type`."
+            ))
+        })?;
+        let item = Item {
+            kind,
+            title: change
+                .title
+                .clone()
+                .or_else(|| old.map(|item| item.title.clone()))
+                .unwrap_or_default(),
+            sites: change
+                .sites
+                .clone()
+                .or_else(|| old.map(|item| item.sites.clone()))
+                .unwrap_or_default(),
+        };
+        let was_blocking = old.is_some_and(|item| item.kind.starts_blocked());
+        let mut blocked = Vec::new();
+        if kind.starts_blocked() && !was_blocking {
+            for (name, entry) in &mut self.secrets {
+                if split_name(name).0 == prefix && entry.mode != Mode::Blocked {
+                    entry.mode = Mode::Blocked;
+                    blocked.push(name.clone());
+                }
+            }
+        }
+        self.items.insert(prefix.to_owned(), item);
+        Ok(Reply::ItemSaved { blocked })
+    }
+
+    fn remove_item(&mut self, prefix: &str) -> Result<Reply> {
+        self.items
+            .remove(prefix)
+            .ok_or_else(|| Error::needs_fix(format!("{prefix} is not an item")))?;
+        Ok(Reply::Done)
+    }
+
     fn seal(&self, password: &Secret) -> Result<Vec<u8>> {
         seal::seal(&to_json(self)?, password)
     }
@@ -248,7 +344,7 @@ impl Open {
             return vec![mapping.clone()];
         }
         self.secrets()
-            .filter(|(name, _)| wanted.covers(name))
+            .filter(|(name, entry)| entry.mode != Mode::Blocked && wanted.covers(name))
             .map(|(name, _)| Mapping::plain(name))
             .collect()
     }
@@ -323,6 +419,14 @@ impl Vault {
         let outcome = match request {
             Request::Status => self.status(),
             Request::List => self.list(),
+            Request::ListAll { password } => self.list_all(password),
+            Request::Items { password } => self.items(password),
+            Request::SaveItem {
+                prefix,
+                change,
+                password,
+            } => self.save_item(&prefix, &change, password),
+            Request::RemoveItem { prefix, password } => self.remove_item(&prefix, password),
             Request::Lock => self.lock(),
             Request::Unlock { password } => self.unlock(password),
             Request::Create { password } => self.create_empty(password),
@@ -403,14 +507,56 @@ impl Vault {
 
     fn list(&mut self) -> Outcome {
         let open = self.existing()?;
+        let names: Vec<_> = open
+            .secrets()
+            .filter(|(_, entry)| entry.mode != Mode::Blocked)
+            .map(|(name, entry)| (name.clone(), entry.mode))
+            .collect();
+        if names.is_empty() && open.secrets().next().is_some() {
+            return Ok(Reply::AllBlocked);
+        }
+        Ok(Reply::Names(names))
+    }
+
+    fn list_all(&mut self, password: Option<Secret>) -> Outcome {
+        let open = self.authorized(password, Need::Password)?;
+        let names = open.secrets();
         Ok(Reply::Names(
-            open.secrets()
-                .filter_map(|(name, entry)| match entry.mode {
-                    StoredMode::Ask(mode) => Some((name.clone(), mode)),
-                    StoredMode::Blocked => None,
-                })
+            names
+                .map(|(name, entry)| (name.clone(), entry.mode))
                 .collect(),
         ))
+    }
+
+    /// The records are as private as the blocked names, so reading them asks for the password.
+    fn items(&mut self, password: Option<Secret>) -> Outcome {
+        let open = self.authorized(password, Need::Password)?;
+        let servers = open.servers.values();
+        let servers = servers.filter_map(|view| view.content.as_ref());
+        let items = std::iter::once(&open.content)
+            .chain(servers.map(|content| &**content))
+            .flat_map(|content| content.items.clone())
+            .collect();
+        Ok(Reply::Items(items))
+    }
+
+    fn save_item(
+        &mut self,
+        prefix: &str,
+        change: &ItemChange,
+        password: Option<Secret>,
+    ) -> Outcome {
+        let mut content = self.authorized(password, Need::Password)?.content.clone();
+        let reply = content.save_item(prefix, change)?;
+        self.change(|stored| *stored = content)?;
+        Ok(reply)
+    }
+
+    fn remove_item(&mut self, prefix: &str, password: Option<Secret>) -> Outcome {
+        let mut content = self.authorized(password, Need::Password)?.content.clone();
+        let reply = content.remove_item(prefix)?;
+        self.change(|stored| *stored = content)?;
+        Ok(reply)
     }
 
     fn lock(&mut self) -> Outcome {
@@ -493,20 +639,18 @@ impl Vault {
             self.authorized(password, need)?;
         }
         self.change(move |content| {
-            let entry = match content.secrets.entry(name) {
-                std::collections::btree_map::Entry::Occupied(mut entry) => {
-                    if let Some(value) = value {
-                        entry.get_mut().value = value;
-                    }
-                    entry.into_mut()
+            let mut entry = match (content.secrets.remove(&name), value) {
+                (Some(entry), None) => entry,
+                (Some(mut entry), Some(value)) => {
+                    entry.value = value;
+                    entry
                 }
-                std::collections::btree_map::Entry::Vacant(entry) => {
-                    entry.insert(new_entry(value.expect("new secrets need a value")))
-                }
+                (None, value) => content.new_entry(&name, value.expect("new secrets need a value")),
             };
             if let Some(mode) = mode {
-                entry.mode = StoredMode::Ask(mode);
+                entry.mode = mode;
             }
+            content.secrets.insert(name, entry);
         })?;
         Ok(if exists { Reply::Replaced } else { Reply::Done })
     }
@@ -561,7 +705,8 @@ impl Vault {
                     match content.secrets.get_mut(&name) {
                         Some(entry) => entry.value = value,
                         None => {
-                            content.secrets.insert(name, new_entry(value));
+                            let entry = content.new_entry(&name, value);
+                            content.secrets.insert(name, entry);
                         }
                     }
                 }
@@ -588,23 +733,19 @@ impl Vault {
     ) -> Outcome {
         let password = password.ok_or(Reply::Need(Need::NewPassword))?;
         check_password(&password)?;
-        let content = Content {
+        let mut content = Content {
             format: FORMAT,
             settings: Settings::default(),
             name: None,
             items: BTreeMap::new(),
             server_passwords: BTreeMap::new(),
-            secrets: secrets
-                .into_iter()
-                .map(|(name, value)| {
-                    let mut entry = new_entry(value);
-                    if let Some(mode) = mode {
-                        entry.mode = StoredMode::Ask(mode);
-                    }
-                    (name, entry)
-                })
-                .collect(),
+            secrets: BTreeMap::new(),
         };
+        for (name, value) in secrets {
+            let mut entry = content.new_entry(&name, value);
+            entry.mode = mode.unwrap_or(entry.mode);
+            content.secrets.insert(name, entry);
+        }
         files::clear_backup_date()?;
         self.write(content, password)?;
         Ok(Reply::Done)
@@ -644,7 +785,7 @@ impl Vault {
         self.change(|content| {
             for name in names {
                 if let Some(entry) = content.secrets.get_mut(name) {
-                    entry.mode = StoredMode::Ask(mode);
+                    entry.mode = mode;
                 }
             }
         })?;
@@ -687,7 +828,7 @@ impl Vault {
             let approved = match entry.ok_or_else(|| open.missing(name))?.run_mode(name)? {
                 Mode::Never => true,
                 Mode::Once => open.approvals.held.contains(mapping),
-                Mode::Always => false,
+                Mode::Always | Mode::Blocked => false,
             };
             if !approved {
                 unapproved.push(mapping.clone());
@@ -761,7 +902,7 @@ impl Vault {
             .iter()
             .filter(|mapping| {
                 open.entry(&mapping.secret)
-                    .is_some_and(|entry| entry.mode == StoredMode::Ask(Mode::Once))
+                    .is_some_and(|entry| entry.mode == Mode::Once)
             })
             .cloned()
             .collect();
@@ -1115,12 +1256,23 @@ pub fn check_password(password: &str) -> Result<()> {
     Ok(())
 }
 
-fn new_entry(value: Secret) -> Entry {
-    Entry {
-        value,
-        mode: StoredMode::Ask(Mode::Always),
-        reprompt: false,
+/// A new random value of 32 letters and digits.
+pub fn generate() -> Result<Secret> {
+    const CHARACTERS: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
+    // A byte above the last multiple of 62 would make the first characters more likely.
+    const LIMIT: usize = CHARACTERS.len() * (256 / CHARACTERS.len());
+    let mut value = Zeroizing::new(String::with_capacity(GENERATED_LENGTH));
+    let mut bytes = Zeroizing::new([0; 2 * GENERATED_LENGTH]);
+    while value.len() < GENERATED_LENGTH {
+        getrandom::fill(bytes.as_mut())
+            .map_err(|error| Error::general(format!("cannot read random bytes: {error}")))?;
+        let usable = bytes.iter().map(|byte| usize::from(*byte));
+        let missing = GENERATED_LENGTH - value.len();
+        for byte in usable.filter(|byte| *byte < LIMIT).take(missing) {
+            value.push(char::from(CHARACTERS[byte % CHARACTERS.len()]));
+        }
     }
+    Ok(value)
 }
 
 fn changed_on_disk() -> Error {
