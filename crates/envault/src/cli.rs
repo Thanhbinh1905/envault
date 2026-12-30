@@ -230,11 +230,8 @@ fn run_command(command: Vec<OsString>, secrets: Vec<String>, user_umask: FileMod
 
 fn import(file: PathBuf, prefix: Option<String>, user_umask: FileMode) -> Result<()> {
     let folder = env::current_dir()?;
-    let bytes = files::read(&file).map_err(|error| Error::file("read", &file, error))?;
     let in_file = |problem: String| Error::needs_fix(format!("{}: {problem}", file.display()));
-    let bytes = Zeroizing::new(bytes);
-    let text = std::str::from_utf8(&bytes).map_err(|_| in_file("not UTF-8 text".into()))?;
-    let entries = dotenv::parse(text).map_err(|error| in_file(error.message))?;
+    let entries = dotenv::read(&file)?;
     let (entries, empty): (Vec<_>, Vec<_>) = entries
         .into_iter()
         .partition(|(_, value)| !value.is_empty());

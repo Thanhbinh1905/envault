@@ -11,7 +11,7 @@ use envault::{
 };
 use gtk::gio;
 
-async fn blocking<T: Send + 'static>(work: impl FnOnce() -> Result<T> + Send + 'static) -> Result<T> {
+pub async fn blocking<T: Send + 'static>(work: impl FnOnce() -> Result<T> + Send + 'static) -> Result<T> {
     let done = gio::spawn_blocking(work).await;
     done.unwrap_or_else(|_| Err(Error::general("the request failed")))
 }
@@ -38,10 +38,11 @@ pub async fn backup(path: PathBuf) -> std::result::Result<(), BackupError> {
     result.unwrap_or_else(|_| Err(BackupError::Other(Error::general("the request failed"))))
 }
 
-pub async fn restore(path: PathBuf, password: Secret) -> Result<Reply> {
+pub async fn restore(path: PathBuf, password: Secret, first: bool) -> Result<Reply> {
     blocking(move || {
         let sealed = files::read(&path).map_err(|error| Error::file("read", &path, error))?;
-        let (reply, _) = client::request_with_file(&Request::Restore { password }, &sealed)?;
+        let request = if first { Request::RestoreNew { password } } else { Request::Restore { password } };
+        let (reply, _) = client::request_with_file(&request, &sealed)?;
         Ok(reply)
     })
     .await

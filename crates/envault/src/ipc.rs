@@ -40,6 +40,9 @@ pub enum Request {
     Unlock {
         password: Option<Secret>,
     },
+    Create {
+        password: Secret,
+    },
     Set {
         name: String,
         value: Secret,
@@ -107,6 +110,9 @@ pub enum Request {
     Backup,
     /// The backup file is the attachment.
     Restore {
+        password: Secret,
+    },
+    RestoreNew {
         password: Secret,
     },
 }

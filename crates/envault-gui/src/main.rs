@@ -7,6 +7,7 @@ mod kit;
 mod popup;
 mod secret;
 mod settings;
+mod setup;
 mod sign_in;
 mod tray;
 mod tree;

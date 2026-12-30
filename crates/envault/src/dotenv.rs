@@ -1,11 +1,20 @@
-use std::collections::BTreeSet;
+use std::{collections::BTreeSet, path::Path};
 
 use zeroize::Zeroizing;
 
 use crate::{
     error::{Error, Result},
+    files,
     ipc::Secret,
 };
+
+pub fn read(path: &Path) -> Result<Vec<(String, Secret)>> {
+    let bytes = files::read(path).map_err(|error| Error::file("read", path, error))?;
+    let bytes = Zeroizing::new(bytes);
+    let in_file = |problem| Error::needs_fix(format!("{}: {problem}", path.display()));
+    let text = std::str::from_utf8(&bytes).map_err(|_| in_file("not UTF-8 text".to_owned()))?;
+    parse(text).map_err(|error| in_file(error.message))
+}
 
 /// Reads values literally: `$NAME` is not expanded. A quoted value may span lines.
 pub fn parse(text: &str) -> Result<Vec<(String, Secret)>> {

@@ -20,4 +20,5 @@ mod mask;
 pub mod polkit;
 pub mod popup;
 mod seal;
+pub mod setup;
 pub mod vault;
