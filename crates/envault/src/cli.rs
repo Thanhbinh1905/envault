@@ -286,10 +286,7 @@ fn import(file: PathBuf, prefix: Option<String>, user_umask: FileMode) -> Result
     let reply = Prompt::terminal().request(|answers| Request::Import {
         secrets: secrets.clone(),
         prefix_is_chosen,
-        password: answers
-            .password_to_replace
-            .clone()
-            .or_else(|| answers.password.clone()),
+        password: answers.password_to_store(),
         new_password: answers.new_password.clone(),
     })?;
     let Reply::Imported { added, replaced } = reply else {
@@ -423,10 +420,7 @@ fn set(name: String, stdin: bool) -> Result<()> {
     let reply = prompt.request(|answers| Request::Set {
         name: name.clone(),
         value: value.clone(),
-        password: answers
-            .password_to_replace
-            .clone()
-            .or_else(|| answers.password.clone()),
+        password: answers.password_to_store(),
         new_password: answers.new_password.clone(),
     })?;
     match reply {
@@ -681,10 +675,19 @@ fn restore(file: PathBuf) -> Result<()> {
 #[derive(Default)]
 struct Answers {
     password: Option<Secret>,
+    is_password_needed: bool,
     password_to_replace: Option<Secret>,
     new_password: Option<Secret>,
     server_password: Option<Secret>,
     vault_name: Option<String>,
+}
+
+impl Answers {
+    /// Leaves out a password typed only to unlock, so that replacing a value still asks.
+    fn password_to_store(&self) -> Option<Secret> {
+        let needed = self.password.as_ref().filter(|_| self.is_password_needed);
+        self.password_to_replace.as_ref().or(needed).cloned()
+    }
 }
 
 struct Prompt {
@@ -705,7 +708,10 @@ impl Prompt {
             match client::request(&build(&answers))? {
                 Reply::Need(Need::Unlock) => answers.password = Some(self.unlock()?),
                 Reply::Need(Need::Password) => {
-                    answers.password = Some(self.ask("Master password")?);
+                    if answers.password.is_none() {
+                        answers.password = Some(self.ask("Master password")?);
+                    }
+                    answers.is_password_needed = true;
                 }
                 Reply::Need(Need::PasswordToReplace) => {
                     answers.password_to_replace =

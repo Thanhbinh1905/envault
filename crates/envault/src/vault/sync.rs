@@ -237,11 +237,13 @@ impl Sync {
             .as_deref()
             .expect("validated server name")
             .to_owned();
+        // A restored backup keeps the server password but not the record of its server.
+        let can_relink = head.is_some() && !self.record(&name).try_exists().map_err(Error::from)?;
         {
             let mut broker = shared.broker();
             let vault = &mut broker.vault;
             vault.check_session(session)?;
-            vault.check_collision(&name)?;
+            vault.check_collision(&name, can_relink)?;
             vault.reserved.insert(name.clone());
         }
         let result = (|| {
@@ -569,10 +571,10 @@ impl Vault {
         Ok(self.open.as_mut().expect("session is open"))
     }
 
-    fn check_collision(&self, name: &str) -> Result<()> {
+    fn check_collision(&self, name: &str, can_relink: bool) -> Result<()> {
         if self.reserved.contains(name)
             || self.open.as_ref().is_some_and(|open| {
-                open.content.server_passwords.contains_key(name)
+                (open.content.server_passwords.contains_key(name) && !can_relink)
                     || open
                         .content
                         .secrets

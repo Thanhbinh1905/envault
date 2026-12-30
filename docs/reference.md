@@ -87,7 +87,7 @@ Nothing runs if two secrets would set the same variable, or if a `*` matches no 
 
 The first computer to create a server vault names it and types its new password twice. The name has one part and cannot be `default`. For example, `envault set home/shop/API_TOKEN` writes to `home` if you connected that vault. The same name works in `run -s` and `envault.toml`. A connection cannot take over a name already used by local secrets or another vault. Changes to server secrets ask for this computer's master password, which needs at least 12 characters to connect.
 
-The daemon checks each server at unlock, every three minutes while unlocked, and before writing to that vault. `run` and `list` do not wait for a server. After an unlock, `envault sync` waits up to five seconds for each server's first check, and shows a server that has not answered by then as `offline`. `backup` copies only the local vault; server history keeps earlier versions of server vaults.
+The daemon checks each server at unlock, every three minutes while unlocked, and before writing to that vault. `run` and `list` do not wait for a server. After an unlock, `envault sync` waits up to five seconds for each server's first check, and shows a server that has not answered by then as `offline`. `backup` copies only the local vault; server history keeps earlier versions of server vaults. After you restore a backup on another computer, connect each server vault again with `envault sync <link or SSH address>`.
 
 | `envault sync` state | Reads | Changes |
 |---|---|---|
