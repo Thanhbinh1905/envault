@@ -33,9 +33,19 @@ pub fn run(
         match receive(&mut stream)?.0 {
             Reply::Asking(secrets) => on_wait(&secrets),
             Reply::Values(values) => return Ok(values),
+            Reply::StaleValues { values, refused } => {
+                for name in refused {
+                    warn_refused(&name);
+                }
+                return Ok(values);
+            }
             _ => return Err(Error::version_mismatch()),
         }
     }
+}
+
+pub(crate) fn warn_refused(name: &str) {
+    eprintln!("envault: {name}: refused. Using the last accepted copy; check the server vault.");
 }
 
 fn open() -> Result<UnixStream> {

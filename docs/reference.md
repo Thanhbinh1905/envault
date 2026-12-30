@@ -13,7 +13,9 @@ The [README](../README.md) covers the installation and the first run.
 | `set <name> [--stdin]` | Stores a secret. In a terminal it asks for the prefix if the name has none | To create a vault or replace a value |
 | `list` | Prints names and ask modes, never values | No |
 | `status` | Prints daemon and vault state, and warns if an existing vault has no backup or its last backup is over 7 days old | No |
-| `unlock`, `lock` | Opens the vault, or wipes it from memory | `unlock` |
+| `unlock`, `lock` | Opens the vaults, or wipes them from memory | `unlock` |
+| `sync [<link or SSH address>]` | Lists the vaults and their states, or connects one server vault | To connect or unlock |
+| `sync --refresh <vault>` | Checks one server vault now | If locked or the server vault password changed |
 | `show <name>` | Prints a value | Yes |
 | `remove <name>` | Deletes a secret | Yes |
 | `mode <name>... <never\|once\|always>` | Stores when a command needs your approval to use the secret | Yes |
@@ -78,6 +80,25 @@ envault run -s COOKIE=acme/prod/COOKIE -s 'acme/stg/*' -- ./script.sh
 ```
 
 Nothing runs if two secrets would set the same variable, or if a `*` matches no secret.
+
+## Server vaults
+
+`envault sync 'https://vault.example.com/#<code>'` pairs this computer with a server. `--computer <name>` replaces the hostname as this computer's name. For a bare Git repository, use `envault sync ssh://git@example.com/vault.git`. SSH needs non-interactive authentication and a trusted host key. Both transports use `vault.age` on `main`.
+
+The first computer to create a server vault names it. The name has one part and cannot be `default`. For example, `envault set home/shop/API_TOKEN` writes to `home` if you connected that vault. The same name works in `run -s` and `envault.toml`. A connection cannot take over a name already used by local secrets or another vault. Changes to server secrets ask for this computer's master password, which needs at least 12 characters to connect.
+
+The daemon checks each server at unlock, every three minutes while unlocked, and before writing to that vault. `run` and `list` do not wait for a server. `backup` copies only the local vault; server history keeps earlier versions of server vaults.
+
+| `envault sync` state | Reads | Changes |
+|---|---|---|
+| `not connected` | Local vault | Saved locally |
+| `current` | Latest checked version | Fetches, pushes, then updates the local copy |
+| `offline` | Last accepted copy | Refused until the server can be reached |
+| `removed` | Last accepted copy | Refused until this computer pairs again with a new link |
+| `new password` | This vault closes | `envault sync --refresh <vault>` asks for the new password and saves it after opening the vault |
+| `refused` | Last accepted copy, with a warning | Refused if the history was rewritten or the new file is damaged |
+
+Changes to different secrets can be retried after a concurrent push. If another computer changed the same secret, envault stops and asks you to check that value before retrying.
 
 ## Approval
 
