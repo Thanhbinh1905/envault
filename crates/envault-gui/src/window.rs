@@ -677,12 +677,12 @@ impl Main {
     }
 }
 
-/// A name that gives way to the controls beside it.
 fn local_count(secrets: &[(String, Mode)], vaults: &[(String, SyncState)]) -> usize {
     let is_local = |(path, _): &&(String, Mode)| !vaults.iter().any(|(vault, _)| path.split('/').next() == Some(vault));
     secrets.iter().filter(is_local).count()
 }
 
+/// A name that gives way to the controls beside it.
 fn heading(text: &str) -> gtk::Label {
     let label = kit::label(text, "pfx");
     label.set_ellipsize(pango::EllipsizeMode::End);
