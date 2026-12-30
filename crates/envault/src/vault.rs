@@ -167,6 +167,15 @@ impl ItemType {
         }
     }
 
+    /// The mode of a secret that is new under such an item.
+    pub fn new_mode(self) -> Mode {
+        if self.starts_blocked() {
+            Mode::Blocked
+        } else {
+            Mode::Always
+        }
+    }
+
     fn starts_blocked(self) -> bool {
         self != Self::SshKey
     }
@@ -239,14 +248,9 @@ impl Content {
     /// The entry of a name that had no value. Logins and notes start blocked.
     fn new_entry(&self, name: &str, value: Secret) -> Entry {
         let item = self.items.get(split_name(name).0);
-        let is_blocked = item.is_some_and(|item| item.kind.starts_blocked());
         Entry {
             value,
-            mode: if is_blocked {
-                Mode::Blocked
-            } else {
-                Mode::Always
-            },
+            mode: item.map_or(Mode::Always, |item| item.kind.new_mode()),
             reprompt: false,
         }
     }

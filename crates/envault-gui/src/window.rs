@@ -1,13 +1,13 @@
 //! The main view: the sidebar, the list of secrets and the settings.
 
-use std::{cell::RefCell, rc::Rc};
+use std::{cell::RefCell, collections::BTreeMap, rc::Rc};
 
 use adw::prelude::*;
 use envault::{
     error::{Error, Result},
     ipc::{Reply, Request, Secret},
     mapping::Mapping,
-    vault::Mode,
+    vault::{self, Item, Mode},
 };
 use gtk::{gio, glib, pango};
 
@@ -36,6 +36,7 @@ pub struct Main {
     settings_indicator: gtk::Label,
     secrets: RefCell<Vec<(String, Mode)>>,
     held: RefCell<Vec<Mapping>>,
+    items: RefCell<BTreeMap<String, Item>>,
     rows: RefCell<Option<gtk::TreeListModel>>,
 }
 
@@ -74,6 +75,7 @@ impl Main {
             },
             secrets: RefCell::default(),
             held: RefCell::default(),
+            items: RefCell::default(),
             rows: RefCell::default(),
         });
         main.build();
@@ -283,6 +285,10 @@ impl Main {
         let Reply::Approvals { held, .. } = app.send(|_| Request::Approvals).await? else {
             return Err(Error::version_mismatch());
         };
+        let Reply::Items(items) = app.send(|password| Request::Items { password }).await? else {
+            return Err(Error::version_mismatch());
+        };
+        self.items.replace(items);
         self.settings.load().await?;
         self.settings_indicator.set_visible(!secrets.is_empty() && self.settings.backup_is_stale());
         let is_same = *self.secrets.borrow() == secrets && *self.held.borrow() == held;
@@ -303,6 +309,12 @@ impl Main {
         let held = self.held.borrow();
         let held = held.iter().filter(|mapping| mapping.secret == path);
         held.cloned().collect()
+    }
+
+    pub fn new_mode(&self, path: &str) -> Mode {
+        let items = self.items.borrow();
+        let item = items.get(vault::split_name(path).0);
+        item.map_or(Mode::Always, |item| item.kind.new_mode())
     }
 
     pub fn mode(&self, path: &str) -> Mode {

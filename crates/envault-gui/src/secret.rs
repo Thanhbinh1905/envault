@@ -47,6 +47,8 @@ pub struct Dialog {
     /// What the vault holds, once it is known.
     stored: RefCell<Option<Secret>>,
     stored_mode: Mode,
+    /// What the typed name starts with, which the toggles show until the User picks another.
+    default_mode: Cell<Mode>,
     problem: gtk::Label,
     close: gtk::Button,
     save: gtk::Button,
@@ -97,6 +99,7 @@ impl Dialog {
             modes,
             stored: RefCell::default(),
             stored_mode: mode,
+            default_mode: Cell::new(mode),
             problem: kit::problem(),
             close: kit::button(if is_new { "Cancel" } else { "Close" }, "ghost"),
             save: kit::button(if is_new { "Add secret" } else { "Save" }, "primary"),
@@ -233,6 +236,10 @@ impl Dialog {
                 field.remove_css_class("err");
                 if let Some(this) = this.upgrade() {
                     kit::show_problem(&this.problem, "");
+                    let default = this.app.new_mode(&this.path());
+                    if this.mode() == this.default_mode.replace(default) {
+                        this.set_mode(default);
+                    }
                     this.update();
                 }
             });
@@ -413,7 +420,9 @@ impl Dialog {
         let (name, mode) = (self.path(), self.mode());
         let is_new = matches!(self.name, Name::New(_));
         let value = self.has_new_value().then(|| kit::text(&self.value));
-        let mode = (mode != self.stored_mode).then_some(mode);
+        // An untouched default stays unsent, so the daemon applies the item it holds now.
+        let shown = if is_new { self.default_mode.get() } else { self.stored_mode };
+        let mode = (mode != shown).then_some(mode);
         let set = |password: Option<Secret>| Request::Save { name: name.clone(), value: value.clone(), mode, password, new_password: None };
         let reply = if is_new { self.app.store_new(set).await? } else { self.app.send(set).await? };
         match reply {
