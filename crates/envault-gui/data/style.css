@@ -12,6 +12,7 @@ window.ev { background: @ev_bg; color: @ev_ink; font-family: "Adwaita Sans", san
 .n, .path { font-size: 13px; }
 .okw { color: @ev_calm; font-weight: 600; }
 .errt { color: @ev_hot; font-weight: 600; }
+.ev button.link.errt { color: @ev_hot; }
 .backup-date { color: @ev_dim; font-size: 12px; }
 .backup-stale, .backup-mark { color: @ev_hot; font-size: 12px; font-weight: 700; }
 .header-mark { color: #ffffff; background: @ev_hotb; border-radius: 6px; padding: 0 3px; }

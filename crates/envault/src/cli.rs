@@ -108,6 +108,17 @@ enum Command {
         #[arg(long, value_name = "VAULT")]
         refresh: Option<String>,
     },
+    /// Move a secret, or every secret of a prefix, to another vault
+    Move {
+        /// A secret name such as shop/TOKEN, or a prefix such as shop
+        what: String,
+        /// The server vault to move to
+        #[arg(required_unless_present = "local", conflicts_with = "local")]
+        vault: Option<String>,
+        /// Move to the vault of this computer
+        #[arg(long)]
+        local: bool,
+    },
     /// Open the vault until `lock`, logout or shutdown
     Unlock,
     /// Lock the vault and wipe its values from memory
@@ -223,6 +234,7 @@ pub fn run(user_umask: FileMode) -> Result<u8> {
             computer,
             refresh,
         } => sync(address, computer, refresh),
+        Command::Move { what, vault, .. } => move_secrets(&what, vault.as_deref()),
         Command::Unlock => unlock(),
         Command::Lock => match client::request(&Request::Lock)? {
             Reply::Done => print("Locked.\n"),
@@ -659,6 +671,19 @@ fn sync(address: Option<String>, computer: Option<String>, refresh: Option<Strin
         }
         _ => Err(Error::version_mismatch()),
     }
+}
+
+fn move_secrets(what: &str, vault: Option<&str>) -> Result<()> {
+    let reply = Prompt::terminal().request(|answers| Request::Move {
+        what: what.to_owned(),
+        to: vault.map(str::to_owned),
+        password: answers.password.clone(),
+    })?;
+    let Reply::Moved(moved) = reply else {
+        return Err(Error::version_mismatch());
+    };
+    let to = vault.unwrap_or("this computer");
+    print(&format!("Moved {} to {to}.\n", count(moved, "secret")))
 }
 
 fn unlock() -> Result<()> {

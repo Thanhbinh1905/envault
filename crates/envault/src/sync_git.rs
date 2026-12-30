@@ -33,24 +33,27 @@ impl<'a> Target<'a> {
     pub fn parse(address: &'a str) -> Result<Self> {
         let invalid = || Error::needs_fix("use an HTTPS pairing link or an SSH Git address");
         if let Some(link) = address.strip_prefix("https://") {
-            let (host, code) = link.split_once("/#").ok_or_else(invalid)?;
+            // Without a code the address only names a server that this computer paired with.
+            let (host, code) = match link.split_once("/#") {
+                Some((host, code)) => (host, Some(code)),
+                None => (link, None),
+            };
             if host.is_empty()
                 || host.starts_with('-')
                 || !host
                     .bytes()
                     .all(|c| c.is_ascii_alphanumeric() || b".-:[]".contains(&c))
-                || code.len() != 16
-                || !code
-                    .bytes()
-                    .all(|c| c.is_ascii_alphanumeric() || b"-_".contains(&c))
+                || code.is_some_and(|code| {
+                    code.len() != 16
+                        || !code
+                            .bytes()
+                            .all(|c| c.is_ascii_alphanumeric() || b"-_".contains(&c))
+                })
             {
                 return Err(invalid());
             }
             let url = &address[..8 + host.len()];
-            return Ok(Self {
-                url,
-                code: Some(code),
-            });
+            return Ok(Self { url, code });
         }
         let ssh = address.strip_prefix("ssh://");
         let (host, path) = match ssh {
@@ -119,10 +122,13 @@ impl Repo {
         if self.0.join("access").try_exists()? {
             return Ok(());
         }
-        let credentials = target
-            .code
-            .map(|code| pair(target.url, computer, code))
-            .transpose()?;
+        let credentials = match target.code {
+            Some(code) => Some(pair(target.url, computer, code)?),
+            None if target.url.starts_with("https://") => {
+                return Err(Error::needs_fix("use an HTTPS pairing link"));
+            }
+            None => None,
+        };
         let access = Access {
             url: target.url.to_owned(),
             credentials,
@@ -148,6 +154,86 @@ impl Repo {
         let bytes = Zeroizing::new(files::read(&self.0.join("access"))?);
         serde_json::from_slice(&bytes)
             .map_err(|_| Error::needs_fix("invalid server credentials file"))
+    }
+
+    pub fn address(&self) -> Result<(String, Option<String>)> {
+        let access = self.access()?;
+        let computer = access.credentials.map(|credentials| credentials.computer);
+        Ok((access.url, computer))
+    }
+
+    pub fn delete(&self) -> Result<()> {
+        match std::fs::remove_dir_all(&self.0) {
+            Err(error) if error.kind() != io::ErrorKind::NotFound => {
+                Err(Error::file("delete", &self.0, error))
+            }
+            _ => Ok(()),
+        }
+    }
+
+    pub fn computers(&self) -> Result<Vec<String>> {
+        #[derive(Deserialize)]
+        struct Computers {
+            computers: Vec<String>,
+        }
+        let answer = self.api("GET", "/api/computers", b"200")?;
+        serde_json::from_slice::<Computers>(&answer)
+            .map(|answer| answer.computers)
+            .map_err(|_| Error::unreachable("the server did not list its computers"))
+    }
+
+    pub fn link(&self) -> Result<Secret> {
+        #[derive(Deserialize)]
+        struct Link {
+            link: Secret,
+        }
+        let answer = self.api("POST", "/api/links", b"200")?;
+        serde_json::from_slice::<Link>(&answer)
+            .map(|answer| answer.link)
+            .map_err(|_| Error::unreachable("the server did not return a link"))
+    }
+
+    pub fn remove_computer(&self, name: &str) -> Result<()> {
+        // Every byte is escaped, so no name can change the path.
+        let name: String = name.bytes().map(|byte| format!("%{byte:02X}")).collect();
+        let path = format!("/api/computers/{name}");
+        self.api("DELETE", &path, b"204")?;
+        Ok(())
+    }
+
+    fn api(&self, method: &str, path: &str, expected: &[u8]) -> Result<Zeroizing<Vec<u8>>> {
+        let access = self.access()?;
+        let credentials = access
+            .credentials
+            .ok_or_else(|| Error::needs_fix("an SSH server manages its own computers"))?;
+        let config = Zeroizing::new(format!(
+            "user = \"{}:{}\"\n",
+            credentials.computer, *credentials.token
+        ));
+        let out = run(
+            curl(&format!("{}{path}", access.url)).args([
+                "--request",
+                method,
+                "--config",
+                "-",
+                "--write-out",
+                "\n%{http_code}",
+                "--max-filesize",
+                "65536",
+            ]),
+            config.as_bytes(),
+        )?;
+        let mut stdout = Zeroizing::new(out.stdout);
+        let end = stdout.iter().rposition(|byte| *byte == b'\n').unwrap_or(0);
+        if !out.status.success() || stdout.get(end + 1..) != Some(expected) {
+            return Err(Error::unreachable(match stdout.get(end + 1..) {
+                Some(b"401") => "this computer was removed from the server",
+                Some(b"404") => "the server does not know that computer",
+                _ => "could not reach the server",
+            }));
+        }
+        stdout.truncate(end);
+        Ok(stdout)
     }
 
     fn git(&self) -> Command {
@@ -461,7 +547,9 @@ fn pair(url: &str, computer: &str, code: &str) -> Result<Credentials> {
         b"409" => Err(Error::needs_fix(
             "that computer name is already in use on this server",
         )),
-        _ => Err(Error::unreachable("could not pair with the HTTPS server")),
+        _ => Err(Error::unreachable(format!(
+            "could not pair with {url}. Check the address and your connection."
+        ))),
     }
 }
 

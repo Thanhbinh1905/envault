@@ -2,7 +2,10 @@
 
 use std::{collections::BTreeMap, rc::Rc};
 
-use envault::vault::{DEFAULT_PREFIX, Mode};
+use envault::{
+    ipc::SyncState,
+    vault::{DEFAULT_PREFIX, Mode},
+};
 
 pub struct Node {
     /// `prod/` or `COOKIE`
@@ -14,6 +17,12 @@ pub struct Node {
 
 pub enum Kind {
     Secret(Mode),
+    /// The top level once a server vault is connected. This computer has no state.
+    Vault {
+        state: Option<SyncState>,
+        nodes: Vec<Rc<Node>>,
+        count: usize,
+    },
     Prefix {
         nodes: Vec<Rc<Node>>,
         /// The number of secrets at every level below.
@@ -27,21 +36,56 @@ struct Level {
     secrets: BTreeMap<String, Mode>,
 }
 
-/// `default/` comes first, then the prefixes from A to Z. A prefix that holds only one other
-/// prefix shares its row, as in `media/r2/`.
-pub fn build(secrets: &[(String, Mode)]) -> Vec<Rc<Node>> {
+impl Node {
+    pub fn children(&self) -> Option<&[Rc<Node>]> {
+        match &self.kind {
+            Kind::Secret(_) => None,
+            // An empty vault has nothing to open.
+            Kind::Vault { nodes, .. } | Kind::Prefix { nodes, .. } => (!nodes.is_empty()).then_some(nodes),
+        }
+    }
+}
+
+/// This computer first, then each server vault with its names shown without the vault's.
+pub fn vaults(secrets: &[(String, Mode)], servers: &[(String, SyncState)]) -> Vec<Rc<Node>> {
+    if servers.is_empty() {
+        return build(secrets);
+    }
+    let server_of = |path: &str| servers.iter().find(|(name, _)| path.split('/').next() == Some(name));
+    let local: Vec<_> = secrets.iter().filter(|(path, _)| server_of(path).is_none()).cloned().collect();
+    let vault = |name: &str, path: String, state, nodes: Vec<Rc<Node>>| {
+        let count = nodes.iter().map(|node| node.count()).sum();
+        Rc::new(Node { name: name.to_owned(), path, kind: Kind::Vault { state, nodes, count } })
+    };
+    let this = vault("This computer", String::new(), None, build(&local));
+    let others = servers.iter().map(|(name, state)| {
+        let path = format!("{name}/");
+        let nodes = below(secrets, &path);
+        vault(name, path, Some(*state), nodes)
+    });
+    std::iter::once(this).chain(others).collect()
+}
+
+fn build(secrets: &[(String, Mode)]) -> Vec<Rc<Node>> {
+    below(secrets, "")
+}
+
+/// The names below `top`. `default/` comes first, then the prefixes from A to Z. A prefix that
+/// holds only one other prefix shares its row, as in `media/r2/`.
+fn below(secrets: &[(String, Mode)], top: &str) -> Vec<Rc<Node>> {
     let mut root = Level::default();
     for (path, mode) in secrets {
+        let Some(mut rest) = path.strip_prefix(top) else { continue };
         let mut level = &mut root;
-        let mut rest = path.as_str();
         while let Some((part, after)) = rest.split_once('/') {
             level = level.prefixes.entry(part.to_owned()).or_default();
             rest = after;
         }
         level.secrets.insert(rest.to_owned(), *mode);
     }
-    let mut nodes = nodes(root, "");
-    if let Some(at) = nodes.iter().position(|node| node.path.split('/').next() == Some(DEFAULT_PREFIX) && node.path.contains('/')) {
+    let mut nodes = nodes(root, top);
+    let is_default = |node: &Rc<Node>| matches!(node.kind, Kind::Prefix { .. }) && node.name.split('/').next() == Some(DEFAULT_PREFIX);
+    if let Some(at) = nodes.iter().position(is_default) {
         nodes[..=at].rotate_right(1);
     }
     nodes
@@ -89,7 +133,7 @@ impl Node {
     fn count(&self) -> usize {
         match &self.kind {
             Kind::Secret(_) => 1,
-            Kind::Prefix { count, .. } => *count,
+            Kind::Vault { count, .. } | Kind::Prefix { count, .. } => *count,
         }
     }
 }
@@ -102,7 +146,7 @@ mod tests {
         let line = |node: &Rc<Node>| {
             let below = match &node.kind {
                 Kind::Secret(_) => String::new(),
-                Kind::Prefix { nodes, count } => {
+                Kind::Vault { nodes, count, .. } | Kind::Prefix { nodes, count } => {
                     format!(" {count}\n{}", outline(nodes, depth + 1))
                 }
             };

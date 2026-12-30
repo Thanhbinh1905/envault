@@ -188,6 +188,9 @@ impl Page {
         restore.connect_clicked(move |_| restore_vault(&this));
         let claude = skill_button(app, Agent::ClaudeCode);
         let codex = skill_button(app, Agent::Codex);
+        let connect = kit::button("Connect", "ghost");
+        let this = Rc::clone(app);
+        connect.connect_clicked(move |_| crate::connect::show(&this));
         let (import, import_hint) = crate::setup::import_action(app, None);
         import.set_label("Import");
         import.remove_css_class("primary");
@@ -221,6 +224,7 @@ impl Page {
             ("Claude Code skill", claude.upcast_ref()),
             ("Codex skill", codex.upcast_ref()),
             ("Import a .env file", import.upcast_ref()),
+            ("Connect to a server", connect.upcast_ref()),
             ("Master password", password.upcast_ref::<gtk::Widget>()),
             ("Vault backup", backup.upcast_ref::<gtk::Widget>()),
             ("Restore a backup", restore.upcast_ref::<gtk::Widget>()),
@@ -641,7 +645,7 @@ fn restore_dialog(app: &Rc<App>, path: std::path::PathBuf, no_vault: bool, first
                     let warning = warning.map(|_| "Warning: the backup date in Settings may be wrong. Make a new backup.".to_owned());
                     dialog.force_close();
                     if first && app.sign_in(entered).await.is_ok() {
-                        crate::setup::finish(&app, true, warning.as_deref()).await;
+                        crate::setup::finish(&app, "Your backup is restored.", warning.as_deref()).await;
                     } else {
                         app.restored_backup(RestoreNotice { text: notice, warning });
                     }

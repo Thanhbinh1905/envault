@@ -14,7 +14,7 @@ use envault::{
 };
 use gtk::glib;
 
-use crate::{app::App, kit, window};
+use crate::{app::App, kit, moving, window};
 
 /// What the User typed and did not save.
 pub struct Edit {
@@ -23,6 +23,8 @@ pub struct Edit {
     /// `None` if only the mode changed, because the stored value can change until the next sign-in.
     value: Option<Secret>,
     mode: Mode,
+    /// The server vault that a new secret goes to.
+    store: Option<String>,
     chose_mode: bool,
 }
 
@@ -41,6 +43,12 @@ pub struct Dialog {
     app: Rc<App>,
     dialog: adw::Dialog,
     name: Name,
+    /// "Store in" for a new secret: This computer, then the server vaults.
+    store: gtk::DropDown,
+    /// The choice that a typed vault name replaced.
+    store_before_name: Cell<Option<u32>>,
+    vaults: Vec<String>,
+    saved_as: gtk::Label,
     value: gtk::PasswordEntry,
     value_label: gtk::Label,
     controls: gtk::Box,
@@ -90,8 +98,14 @@ impl Dialog {
             button.set_group(modes.first().map(|(_, first)| first));
             modes.push((mode, button));
         }
+        let vaults: Vec<_> = app.vaults().into_iter().map(|(name, _)| name).collect();
+        let places: Vec<_> = std::iter::once("This computer").chain(vaults.iter().map(String::as_str)).collect();
         let this = Rc::new(Self {
             app: Rc::clone(app),
+            store: gtk::DropDown::from_strings(&places),
+            store_before_name: Cell::new(None),
+            vaults,
+            saved_as: kit::wrapped("", "dim caption"),
             dialog: dialog.build(),
             name,
             value: kit::password(),
@@ -122,6 +136,8 @@ impl Dialog {
                         this.set_mode(edit.mode);
                         this.chose_mode.set(true);
                     }
+                    let at = this.vaults.iter().position(|vault| Some(vault) == edit.store.as_ref());
+                    this.store.set_selected(at.map_or(0, |at| at as u32 + 1));
                 }
                 entry.grab_focus();
             }
@@ -162,13 +178,24 @@ impl Dialog {
             }
             Name::New(entry) => {
                 body.append(&kit::label("Add a secret", "sh"));
-                body.append(&kit::field(&kit::label("Name", "fl"), entry));
+                let name = kit::field(&kit::label("Name", "fl"), entry);
+                name.append(&self.saved_as);
+                body.append(&name);
                 body.append(&kit::field(&self.value_label, &self.value));
+                if !self.vaults.is_empty() {
+                    body.append(&kit::field(&kit::label("Store in", "fl"), &self.store));
+                }
             }
         }
         body.append(&kit::field(&kit::label("When a command uses it", "fl"), &modes));
         if !held.is_empty() {
             body.append(&self.held(held));
+        }
+        if let Name::Stored(path) = &self.name {
+            let state = self.app.vaults().into_iter().find(|(vault, _)| path.split('/').next() == Some(vault));
+            if let Some(note) = state.and_then(|(_, state)| kit::state_note(state)) {
+                body.append(&kit::wrapped(note, "errt"));
+            }
         }
         body.append(&self.problem);
         let foot = kit::row(8, &[]);
@@ -181,6 +208,20 @@ impl Dialog {
                 }
             });
             foot.append(&delete);
+            if !self.vaults.is_empty() {
+                let move_to = kit::button("Move to…", "ghost");
+                let this = Rc::downgrade(self);
+                move_to.connect_clicked(move |_| {
+                    let Some(this) = this.upgrade() else { return };
+                    // A move keeps the stored value, so an unsaved edit has to go first.
+                    if this.edit().is_some() {
+                        return kit::show_problem(&this.problem, "Save or discard your changes before you move this secret.");
+                    }
+                    this.dialog.force_close();
+                    moving::show(&this.app, &this.path());
+                });
+                foot.append(&move_to);
+            }
         }
         foot.append(&kit::spacer());
         foot.append(&self.close);
@@ -233,12 +274,31 @@ impl Dialog {
         };
         let changed = update(self);
         self.value.connect_changed(move |_| changed());
+        let changed = update(self);
+        let this = Rc::downgrade(self);
+        self.store.connect_selected_notify(move |_| {
+            // An item of the chosen vault decides the mode that a new secret starts with.
+            if let Some(this) = this.upgrade()
+                && !this.chose_mode.get()
+            {
+                this.set_mode(this.app.new_mode(&this.path()));
+            }
+            changed();
+        });
         if let Name::New(entry) = &self.name {
             let field = entry.clone();
             let this = Rc::downgrade(self);
             entry.connect_changed(move |_| {
                 field.remove_css_class("err");
                 if let Some(this) = this.upgrade() {
+                    // A name that starts with a vault's goes there, so the choice says so.
+                    let first = field.text().trim().split_once('/').map(|(first, _)| first.to_owned());
+                    if let Some(at) = this.vaults.iter().position(|vault| Some(vault) == first.as_ref()) {
+                        this.store_before_name.set(this.store_before_name.get().or(Some(this.store.selected())));
+                        this.store.set_selected(at as u32 + 1);
+                    } else if let Some(before) = this.store_before_name.take() {
+                        this.store.set_selected(before);
+                    }
                     kit::show_problem(&this.problem, "");
                     if !this.chose_mode.get() {
                         this.set_mode(this.app.new_mode(&this.path()));
@@ -335,8 +395,19 @@ impl Dialog {
     fn path(&self) -> String {
         match &self.name {
             Name::Stored(path) => path.clone(),
-            Name::New(entry) => vault::full_name(entry.text().trim()),
+            Name::New(entry) => {
+                let name = entry.text().trim().to_owned();
+                match self.chosen_vault() {
+                    Some(vault) if !name.starts_with(&format!("{vault}/")) => format!("{vault}/{name}"),
+                    Some(_) => name,
+                    None => vault::full_name(&name),
+                }
+            }
         }
+    }
+
+    fn chosen_vault(&self) -> Option<&String> {
+        self.vaults.get((self.store.selected() as usize).checked_sub(1)?)
     }
 
     fn mode(&self) -> Mode {
@@ -375,6 +446,7 @@ impl Dialog {
             name,
             value: self.has_new_value().then(|| kit::text(&self.value)),
             mode: self.mode(),
+            store: self.chosen_vault().cloned(),
             chose_mode: self.chose_mode.get(),
         })
     }
@@ -390,7 +462,20 @@ impl Dialog {
                 self.close.set_label(if is_changed { "Discard" } else { "Close" });
                 is_changed
             }
-            Name::New(entry) => !entry.text().trim().is_empty() && self.has_new_value(),
+            Name::New(entry) => {
+                let typed = entry.text();
+                let typed = typed.trim();
+                let path = self.path();
+                // A name that starts with a vault's goes there, so there is nothing to choose.
+                let named = self.vaults.iter().find(|vault| typed.starts_with(&format!("{vault}/")));
+                self.store.set_sensitive(named.is_none());
+                self.saved_as.set_label(&match named {
+                    Some(vault) => format!("Goes to {vault}, because the name starts with {vault}/"),
+                    None => format!("Saved as {path}"),
+                });
+                self.saved_as.set_visible(named.is_some() || !typed.is_empty() && self.chosen_vault().is_some() && path != typed);
+                !typed.is_empty() && self.has_new_value()
+            }
         };
         self.save.set_sensitive(is_ready && !self.is_busy.get());
     }
@@ -403,6 +488,9 @@ impl Dialog {
             name.add_css_class("err");
             name.grab_focus();
             name.select_region(0, -1);
+        } else if !self.value.grab_focus() {
+            // The controls that were off lost the focus, without which Escape does nothing.
+            self.close.grab_focus();
         }
     }
 
