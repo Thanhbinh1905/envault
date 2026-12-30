@@ -568,9 +568,9 @@ impl Sync {
             .filter_map(|entry| entry.ok()?.file_name().into_string().ok())
             .filter(|id| !linked.iter().any(|linked| linked == id.as_bytes()))
             .filter_map(|id| Repo::new(&self.root, &id).ok())
-            .filter(Repo::is_paired)
+            // Only an HTTPS pairing spends a link. An SSH address can be typed again.
             .filter_map(|repo| repo.address().ok())
-            .map(|(address, _)| address)
+            .filter_map(|(address, computer)| computer.and(Some(address)))
             .collect();
         Ok(Reply::Unfinished(addresses))
     }

@@ -287,8 +287,11 @@ pub fn new_password(app: &Rc<App>, name: &str) {
         let name = name.clone();
         let request = async move {
             match daemon::send(request).await? {
-                Reply::SyncStatus(states) if states.values().all(|state| *state == SyncState::Current) => Ok(Reply::Done),
-                Reply::SyncStatus(_) => Err(Error::needs_fix("that password does not open the vault")),
+                Reply::SyncStatus(states) => match states.values().find(|state| **state != SyncState::Current) {
+                    None => Ok(Reply::Done),
+                    Some(SyncState::NewPassword) => Err(Error::needs_fix("that password does not open the vault")),
+                    Some(state) => Err(Error::needs_fix(kit::state_note(*state).unwrap_or_default())),
+                },
                 reply => Ok(reply),
             }
         };

@@ -156,10 +156,6 @@ impl Repo {
             .map_err(|_| Error::needs_fix("invalid server credentials file"))
     }
 
-    pub fn is_paired(&self) -> bool {
-        self.0.join("access").is_file()
-    }
-
     pub fn address(&self) -> Result<(String, Option<String>)> {
         let access = self.access()?;
         let computer = access.credentials.map(|credentials| credentials.computer);
