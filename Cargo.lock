@@ -729,6 +729,7 @@ dependencies = [
  "age",
  "base64",
  "clap",
+ "getrandom",
  "nix",
  "rpassword",
  "serde",

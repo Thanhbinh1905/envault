@@ -25,6 +25,7 @@ pub struct Edit {
     mode: Mode,
     /// The server vault that a new secret goes to.
     store: Option<String>,
+    chose_mode: bool,
 }
 
 impl Edit {
@@ -53,6 +54,8 @@ pub struct Dialog {
     /// What the vault holds, once it is known.
     stored: RefCell<Option<Secret>>,
     stored_mode: Mode,
+    /// The User clicked a mode, so a new name no longer changes it.
+    chose_mode: Cell<bool>,
     problem: gtk::Label,
     close: gtk::Button,
     save: gtk::Button,
@@ -108,6 +111,7 @@ impl Dialog {
             modes,
             stored: RefCell::default(),
             stored_mode: mode,
+            chose_mode: Cell::new(false),
             problem: kit::problem(),
             close: kit::button(if is_new { "Cancel" } else { "Close" }, "ghost"),
             save: kit::button(if is_new { "Add secret" } else { "Save" }, "primary"),
@@ -125,7 +129,10 @@ impl Dialog {
                 if let Some(edit) = edit {
                     entry.set_text(&edit.name);
                     this.set_value(edit.value.as_ref());
-                    this.set_mode(edit.mode);
+                    if edit.chose_mode {
+                        this.set_mode(edit.mode);
+                        this.chose_mode.set(true);
+                    }
                     let at = this.vaults.iter().position(|vault| Some(vault) == edit.store.as_ref());
                     this.store.set_selected(at.map_or(0, |at| at as u32 + 1));
                 }
@@ -265,7 +272,16 @@ impl Dialog {
         let changed = update(self);
         self.value.connect_changed(move |_| changed());
         let changed = update(self);
-        self.store.connect_selected_notify(move |_| changed());
+        let this = Rc::downgrade(self);
+        self.store.connect_selected_notify(move |_| {
+            // An item of the chosen vault decides the mode that a new secret starts with.
+            if let Some(this) = this.upgrade()
+                && !this.chose_mode.get()
+            {
+                this.set_mode(this.app.new_mode(&this.path()));
+            }
+            changed();
+        });
         if let Name::New(entry) = &self.name {
             let field = entry.clone();
             let this = Rc::downgrade(self);
@@ -278,6 +294,9 @@ impl Dialog {
                         this.store.set_selected(at as u32 + 1);
                     }
                     kit::show_problem(&this.problem, "");
+                    if !this.chose_mode.get() {
+                        this.set_mode(this.app.new_mode(&this.path()));
+                    }
                     this.update();
                 }
             });
@@ -285,6 +304,12 @@ impl Dialog {
         for (_, button) in &self.modes {
             let changed = update(self);
             button.connect_toggled(move |_| changed());
+            let this = Rc::downgrade(self);
+            button.connect_clicked(move |_| {
+                if let Some(this) = this.upgrade() {
+                    this.chose_mode.set(true);
+                }
+            });
         }
         let this = Rc::downgrade(self);
         self.close.connect_clicked(move |_| {
@@ -416,6 +441,7 @@ impl Dialog {
             value: self.has_new_value().then(|| kit::text(&self.value)),
             mode: self.mode(),
             store: self.chosen_vault().cloned(),
+            chose_mode: self.chose_mode.get(),
         })
     }
 
@@ -488,7 +514,9 @@ impl Dialog {
         let (name, mode) = (self.path(), self.mode());
         let is_new = matches!(self.name, Name::New(_));
         let value = self.has_new_value().then(|| kit::text(&self.value));
-        let mode = (mode != self.stored_mode).then_some(mode);
+        // An untouched default stays unsent, so the daemon applies the item it holds now.
+        let is_chosen = if is_new { self.chose_mode.get() } else { mode != self.stored_mode };
+        let mode = is_chosen.then_some(mode);
         let set = |password: Option<Secret>| Request::Save { name: name.clone(), value: value.clone(), mode, password, new_password: None };
         let reply = if is_new { self.app.store_new(set).await? } else { self.app.send(set).await? };
         match reply {

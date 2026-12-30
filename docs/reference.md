@@ -10,8 +10,10 @@ The [README](../README.md) covers the installation and the first run.
 | `run [-s <entry>]... -- <command>` | Runs a command with the secrets that `envault.toml` or `-s` names, after you allow it | In a dialog, if the vault is locked |
 | `approve` | Answers the open requests in a terminal | If the vault is locked |
 | `approve --list`, `approve --revoke <name>` | Prints the approvals in force with their secrets, or ends those that cover a secret | No |
-| `set <name> [--stdin]` | Stores a secret. In a terminal it asks for the prefix if the name has none | To create a vault or replace a value |
-| `list` | Prints names and ask modes, never values | No |
+| `set <name> [--stdin \| --generate]` | Stores a secret. In a terminal it asks for the prefix if the name has none. `--generate` makes up 32 letters and digits and does not print them | To create a vault or replace a value |
+| `list [--all]` | Prints names and ask modes, never values. `--all` also prints the [blocked](#blocked-secrets) names | With `--all` |
+| `item [<prefix>]` | Shows all [items](#items), or one | Yes |
+| `item <prefix> [--type login\|ssh-key\|note] [--title <text>] [--site <URL>]...`, `item <prefix> --remove` | Saves or removes the record of an item | Yes |
 | `status` | Prints daemon and vault state, and warns if an existing vault has no backup or its last backup is over 7 days old | No |
 | `unlock`, `lock` | Opens the vaults, or wipes them from memory | `unlock` |
 | `sync [<link or SSH address>]` | Lists the vaults and their states, or connects one server vault | To connect or unlock |
@@ -19,7 +21,7 @@ The [README](../README.md) covers the installation and the first run.
 | `move <secret or prefix> <vault>`, `move <secret or prefix> --local` | Moves secrets to a server vault, or back to this computer | Yes |
 | `show <name>` | Prints a value | Yes |
 | `remove <name>` | Deletes a secret | Yes |
-| `mode <name>... <never\|once\|always>` | Stores when a command needs your approval to use the secret | Yes |
+| `mode <name>... <never\|once\|always\|blocked>` | Stores when a command needs your approval to use the secret | Yes |
 | `password` | Changes the master password | Yes |
 | `config [<key> <value>]` | Shows the settings or changes `auto-lock`, `approval`, `gui-sign-out` or `popup`. `config --help` lists the values | To change |
 | `backup <file>` | Copies the encrypted vault to a new file and records the backup time; reports if the file was written but its date could not be recorded | No |
@@ -45,7 +47,7 @@ The commands above are for you. An agent uses its own, which follow the same app
 | Command | Effect |
 |---|---|
 | `envault axi` | Prints the state of the daemon and the vault, and the secrets that `envault.toml` of the folder names |
-| `envault axi list` | Prints names and ask modes, never values |
+| `envault axi list` | Prints names and ask modes, never values or blocked names |
 | `envault axi run [-s <entry>]... -- <command>` | Works like `run`, and also masks the values in a terminal |
 | `envault axi setup` | Adds the [session hook](../README.md#agents) for the agents that are installed. Run it again after envault moved, to repair the path |
 
@@ -81,6 +83,30 @@ envault run -s COOKIE=acme/prod/COOKIE -s 'acme/stg/*' -- ./script.sh
 ```
 
 Nothing runs if two secrets would set the same variable, or if a `*` matches no secret.
+
+## Blocked secrets
+
+No command can use a secret in the mode `blocked`. `run` refuses an entry that names it, and `<prefix>/*` leaves it out. `list` hides it unless you give `--all` and the master password. `show` and the app still give you its value. `envault mode <name> always` lets commands ask for it again.
+
+## Items
+
+An item is a record for a prefix that says what its secrets are together. The fields are ordinary secrets directly under the prefix:
+
+| Type | Fields | New secrets start |
+|---|---|---|
+| `login` | `USERNAME`, `PASSWORD`, `TOTP` | `blocked` |
+| `ssh-key` | `PRIVATE_KEY`, `PUBLIC_KEY`, `PASSPHRASE` | `always` |
+| `note` | `NOTE` | `blocked` |
+
+```console
+$ envault item acme/shop --type login --title Shop --site https://shop.example.com
+Master password:
+Saved the item acme/shop.
+$ envault set acme/shop/PASSWORD --generate
+Stored acme/shop/PASSWORD with a generated value.
+```
+
+Making a prefix a login or a note also blocks the secrets that it already holds. `--site` can be repeated and replaces the stored sites; `--site ''` removes them. `item <prefix> --remove` keeps the secrets and their modes. In a server vault, the prefix starts with the vault's name, such as `home/acme/shop`.
 
 ## Server vaults
 

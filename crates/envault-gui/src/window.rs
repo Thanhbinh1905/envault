@@ -1,13 +1,17 @@
 //! The main view: the sidebar, the list of secrets and the settings.
 
-use std::{cell::RefCell, collections::BTreeSet, rc::Rc};
+use std::{
+    cell::RefCell,
+    collections::{BTreeMap, BTreeSet},
+    rc::Rc,
+};
 
 use adw::prelude::*;
 use envault::{
     error::{Error, Result},
     ipc::{Reply, Request, Secret, SyncState},
     mapping::Mapping,
-    vault::Mode,
+    vault::{self, Item, Mode},
 };
 use gtk::{gio, glib, pango};
 
@@ -43,6 +47,7 @@ pub struct Main {
     server: Rc<server::Page>,
     tabs: gtk::ListBox,
     title: gtk::Label,
+    items: RefCell<BTreeMap<String, Item>>,
     rows: RefCell<Option<gtk::TreeListModel>>,
 }
 
@@ -87,6 +92,7 @@ impl Main {
             // GTK can change the focused row when the sidebar reappears after a resize.
             tabs: gtk::ListBox::builder().selection_mode(gtk::SelectionMode::None).margin_top(6).build(),
             title: kit::label("Secrets", "ttl"),
+            items: RefCell::default(),
             rows: RefCell::default(),
         });
         main.build();
@@ -340,7 +346,7 @@ impl Main {
     /// Reads the vault through the daemon and shows what changed.
     pub async fn load(self: &Rc<Self>) -> Result<()> {
         let app = &self.app;
-        let Reply::Names(secrets) = app.send(|_| Request::List).await? else {
+        let Reply::Names(secrets) = app.send(|password| Request::ListAll { password }).await? else {
             return Err(Error::version_mismatch());
         };
         let Reply::Approvals { held, .. } = app.send(|_| Request::Approvals).await? else {
@@ -350,6 +356,10 @@ impl Main {
             return Err(Error::version_mismatch());
         };
         let vaults: Vec<_> = vaults.into_iter().collect();
+        let Reply::Items(items) = app.send(|password| Request::Items { password }).await? else {
+            return Err(Error::version_mismatch());
+        };
+        self.items.replace(items);
         self.settings.load().await?;
         self.settings_indicator.set_visible(!secrets.is_empty() && self.settings.backup_is_stale());
         let has_same_vaults = *self.vaults.borrow() == vaults;
@@ -403,6 +413,12 @@ impl Main {
         let held = self.held.borrow();
         let held = held.iter().filter(|mapping| mapping.secret == path);
         held.cloned().collect()
+    }
+
+    pub fn new_mode(&self, path: &str) -> Mode {
+        let items = self.items.borrow();
+        let item = items.get(vault::split_name(path).0);
+        item.map_or(Mode::Always, |item| item.kind.new_mode())
     }
 
     pub fn mode(&self, path: &str) -> Mode {

@@ -454,6 +454,12 @@ impl App {
         main.as_ref().map_or((Mode::Always, Vec::new()), |main| (main.mode(name), main.held(name)))
     }
 
+    /// The mode that a new secret of this name starts with.
+    pub fn new_mode(&self, name: &str) -> Mode {
+        let main = self.main.borrow();
+        main.as_ref().map_or(Mode::Always, |main| main.new_mode(name))
+    }
+
     pub fn toast(&self, text: &str) {
         let toast = adw::Toast::builder().title(text).use_markup(false);
         // The news of the last action does not wait for the one before it.

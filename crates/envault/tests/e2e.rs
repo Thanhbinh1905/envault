@@ -1076,3 +1076,30 @@ fn axi_setup_keeps_the_other_settings_and_repairs_its_own_path() {
     assert_eq!((code, text.matches(",unchanged\n").count()), (0, 2));
     assert_eq!(fs::read_to_string(&claude).unwrap(), new);
 }
+
+#[test]
+fn a_login_item_keeps_its_generated_password_from_commands_and_lists() {
+    let lab = Lab::new("item");
+    lab.import();
+    lab.succeeds(
+        "item shop --type login --site https://shop.example.com",
+        &["copper-river-maple"],
+    );
+    let stored = lab.succeeds("set shop/PASSWORD --generate", &[]);
+    assert!(stored.starts_with("Stored shop/PASSWORD with a generated value."));
+    let value = lab.succeeds("show shop/PASSWORD", &["copper-river-maple"]);
+    let value = value.lines().last().unwrap().trim();
+    assert!(value.len() == 32 && value.bytes().all(|byte| byte.is_ascii_alphanumeric()));
+    assert_eq!(
+        lab.list(),
+        "Every secret is blocked. `envault list --all` shows the names.\n"
+    );
+    assert!(
+        lab.succeeds("list --all", &["copper-river-maple"])
+            .contains("shop/PASSWORD")
+    );
+    let run = lab.piped("run -s shop/PASSWORD -- true");
+    assert_eq!(run.status.code(), Some(78));
+    let run = lab.piped("run -s shop/* -- true");
+    assert!(String::from_utf8_lossy(&run.stderr).contains("matches no secret"));
+}

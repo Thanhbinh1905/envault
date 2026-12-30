@@ -25,7 +25,7 @@ use crate::{
     files::MAX_VAULT_BYTES,
     mapping::Mapping,
     popup::Popup,
-    vault::{Mode, Setting, Settings},
+    vault::{Item, ItemChange, Mode, Setting, Settings},
 };
 
 pub type Secret = Zeroizing<String>;
@@ -36,6 +36,22 @@ const MAX_MESSAGE_BYTES: usize = 8 * 1024 * 1024;
 pub enum Request {
     Status,
     List,
+    /// Also the blocked names.
+    ListAll {
+        password: Option<Secret>,
+    },
+    Items {
+        password: Option<Secret>,
+    },
+    SaveItem {
+        prefix: String,
+        change: ItemChange,
+        password: Option<Secret>,
+    },
+    RemoveItem {
+        prefix: String,
+        password: Option<Secret>,
+    },
     Lock,
     Unlock {
         password: Option<Secret>,
@@ -179,6 +195,13 @@ pub enum Reply {
     Moved(usize),
     Status(State),
     Names(Vec<(String, Mode)>),
+    /// The answer to `List` when every name is blocked.
+    AllBlocked,
+    Items(BTreeMap<String, Item>),
+    /// The secrets that the change blocked.
+    ItemSaved {
+        blocked: Vec<String>,
+    },
     Value(Secret),
     /// The first reply to a `Start` that waits for approval of these secrets.
     Asking(Vec<String>),

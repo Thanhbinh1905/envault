@@ -38,7 +38,7 @@ pub enum Command {
     #[command(
         override_usage = "envault axi list",
         after_help = "Modes: always (asks on every run), once (asks once until the vault locks), \
-                      never\n\nExamples:\n  envault axi list\n  \
+                      never. Blocked secrets are not listed.\n\nExamples:\n  envault axi list\n  \
                       envault axi list | grep ' acme/prod/'"
     )]
     List,
@@ -198,6 +198,13 @@ fn setup(user_umask: FileMode) -> Result<u8> {
 fn list() -> Result<u8> {
     let names = match client::request(&Request::List)? {
         Reply::Names(names) => names,
+        Reply::AllBlocked => {
+            let help = help_line(&[ASK_FOR_SECRET]);
+            cli::print(&format!(
+                "vault: unlocked\nsecrets: 0 secrets that a command may use\n{help}"
+            ))?;
+            return Ok(0);
+        }
         Reply::Need(Need::Unlock) => {
             let unlock = "Ask the User to run `envault unlock` in a terminal to see the names";
             let problem = "the locked vault hides the secret names";

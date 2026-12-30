@@ -7,8 +7,8 @@ use std::{
 };
 
 use super::{
-    Content, Entry, FORMAT, Mode, Open, Outcome, Settings, StoredMode, Vault, check_name,
-    check_password, check_prefix, check_value, full_name, new_entry, split_name,
+    Content, Entry, FORMAT, Item, Mode, Open, Outcome, Settings, Vault, check_name, check_password,
+    check_prefix, check_value, full_name, split_name,
 };
 use crate::{
     daemon::Shared,
@@ -439,7 +439,9 @@ impl Sync {
                 | Request::Save { password, .. }
                 | Request::Mode { password, .. }
                 | Request::Remove { password, .. }
-                | Request::Import { password, .. } => password,
+                | Request::Import { password, .. }
+                | Request::SaveItem { password, .. }
+                | Request::RemoveItem { password, .. } => password,
                 _ => return Err(Error::version_mismatch().into()),
             };
             let open = vault.existing()?;
@@ -497,15 +499,15 @@ impl Sync {
                 ))
                 .into());
             };
-            if secrets
-                .iter()
-                .any(|secret| base.secrets.get(secret) != original.secrets.get(secret))
-            {
+            if secrets.iter().any(|name| {
+                base.secrets.get(name) != original.secrets.get(name)
+                    || base.items.get(name) != original.items.get(name)
+            }) {
                 return Err(Error::still_waiting("another computer changed the same secret. Check its current value before trying again.").into());
             }
             let mut content = (**original).clone();
             let reply = change(&mut content)?;
-            if content.secrets == original.secrets {
+            if content.secrets == original.secrets && content.items == original.items {
                 return Ok(reply);
             }
             let password = {
@@ -683,7 +685,7 @@ impl Sync {
             };
             let source = source.ok_or_else(|| open.missing(what))?;
             let moved = Moved::new(source, what, from.as_deref(), to)?;
-            if moved.0.is_empty() {
+            if moved.secrets.is_empty() {
                 return Err(open.missing(what).into());
             }
             if from.as_deref() == to {
@@ -692,8 +694,16 @@ impl Sync {
             let shown = |name: Option<&str>| open.servers.get(name?)?.content.clone();
             (moved, shown(from.as_deref()), shown(to))
         };
-        let targets: Vec<_> = moved.0.iter().map(|(_, new, _)| new.clone()).collect();
-        let sources: Vec<_> = moved.0.iter().map(|(old, _, _)| old.clone()).collect();
+        let targets: Vec<_> = moved
+            .secrets
+            .iter()
+            .map(|(_, new, _)| new.clone())
+            .collect();
+        let sources: Vec<_> = moved
+            .secrets
+            .iter()
+            .map(|(old, _, _)| old.clone())
+            .collect();
         match to {
             Some(name) => {
                 self.commit(shared, name, session, to_base, &targets, |content| {
@@ -755,8 +765,13 @@ struct Join {
     name: Option<String>,
 }
 
-/// The secrets of one move: old name, new name, entry.
-struct Moved(Vec<(String, String, Entry)>);
+/// What one move carries.
+struct Moved {
+    /// Old name, new name, entry.
+    secrets: Vec<(String, String, Entry)>,
+    /// Old prefix, new prefix, record.
+    items: Vec<(String, String, Item)>,
+}
 
 impl Moved {
     fn new(source: &Content, what: &str, from: Option<&str>, to: Option<&str>) -> Result<Self> {
@@ -800,12 +815,36 @@ impl Moved {
         for (_, new, _) in &secrets {
             check_name(new)?;
         }
-        Ok(Self(secrets))
+        // A record follows its secrets, so that new ones under it keep starting as before.
+        let items = source
+            .items
+            .iter()
+            .filter(|(of, _)| {
+                secrets
+                    .iter()
+                    .any(|(old, _, _)| split_name(old).0 == of.as_str())
+            })
+            .filter_map(|(of, item)| {
+                let new = renamed(&format!("{of}/_"));
+                let new = split_name(&new).0;
+                // A server vault has no record for its own name.
+                (Some(new) != to).then(|| (of.clone(), new.to_owned(), item.clone()))
+            })
+            .collect();
+        Ok(Self { secrets, items })
     }
 
     /// An equal secret is there when an earlier move stopped halfway.
     fn add(&self, target: &mut Content) -> Result<Reply> {
-        for (_, new, entry) in &self.0 {
+        for (_, new, item) in &self.items {
+            if target.items.get(new).is_some_and(|there| there != item) {
+                return Err(Error::needs_fix(format!(
+                    "{new} already is another item. Nothing was moved."
+                )));
+            }
+            target.items.insert(new.clone(), item.clone());
+        }
+        for (_, new, entry) in &self.secrets {
             if target.secrets.get(new).is_some_and(|there| there != entry) {
                 return Err(Error::needs_fix(format!(
                     "{new} already exists with another value or mode. Nothing was moved."
@@ -818,12 +857,19 @@ impl Moved {
 
     fn is_in(&self, source: &Content) -> bool {
         let is_same = |(old, _, entry): &(_, _, _)| source.secrets.get(old) == Some(entry);
-        self.0.iter().all(is_same)
+        let is_same_item = |(old, _, item): &(_, _, _)| source.items.get(old) == Some(item);
+        self.secrets.iter().all(is_same) && self.items.iter().all(is_same_item)
     }
 
+    /// A record stays while secrets that did not move are under it.
     fn remove(&self, source: &mut Content) {
-        for (old, _, _) in &self.0 {
+        for (old, _, _) in &self.secrets {
             source.secrets.remove(old);
+        }
+        for (old, _, _) in &self.items {
+            if !source.secrets.keys().any(|name| split_name(name).0 == old) {
+                source.items.remove(old);
+            }
         }
     }
 }
@@ -1102,28 +1148,36 @@ fn edit_names(request: &Request) -> Box<dyn Iterator<Item = &str> + '_> {
             Box::new(std::iter::once(name.as_str()))
         }
         Request::Mode { names, .. } => Box::new(names.iter().map(String::as_str)),
+        Request::SaveItem { prefix, .. } | Request::RemoveItem { prefix, .. } => {
+            Box::new(std::iter::once(prefix.as_str()))
+        }
         Request::Import { secrets, .. } => Box::new(secrets.keys().map(String::as_str)),
         _ => Box::new(std::iter::empty()),
     }
 }
 
 fn apply_edit(content: &mut Content, request: &Request) -> Result<Reply> {
-    let secrets = &mut content.secrets;
     match request {
-        Request::Set { name, value, .. } => save(secrets, name, Some(value), None),
+        Request::SaveItem { prefix, change, .. } => content.save_item(prefix, change),
+        Request::RemoveItem { prefix, .. } => content.remove_item(prefix),
+        Request::Set { name, value, .. } => save(content, name, Some(value), None),
         Request::Save {
             name, value, mode, ..
-        } => save(secrets, name, value.as_ref(), *mode),
+        } => save(content, name, value.as_ref(), *mode),
         Request::Remove { name, .. } => {
-            secrets.remove(name).ok_or_else(|| Error::not_found(name))?;
+            content
+                .secrets
+                .remove(name)
+                .ok_or_else(|| Error::not_found(name))?;
             Ok(Reply::Done)
         }
         Request::Mode { names, mode, .. } => {
             for name in names {
-                secrets
+                content
+                    .secrets
                     .get_mut(name)
                     .ok_or_else(|| Error::not_found(name))?
-                    .mode = StoredMode::Ask(*mode);
+                    .mode = *mode;
             }
             Ok(Reply::Done)
         }
@@ -1134,7 +1188,7 @@ fn apply_edit(content: &mut Content, request: &Request) -> Result<Reply> {
         } => {
             if !prefix_is_chosen && let Some(name) = incoming.keys().next() {
                 let (prefix, _) = split_name(name);
-                if secrets.iter().any(|(name, entry)| {
+                if content.secrets.iter().any(|(name, entry)| {
                     under(prefix, name) && incoming.get(name) != Some(&entry.value)
                 }) {
                     return Err(Error::needs_fix(format!(
@@ -1146,13 +1200,14 @@ fn apply_edit(content: &mut Content, request: &Request) -> Result<Reply> {
             for (name, value) in incoming {
                 check_name(name)?;
                 check_value(value)?;
-                if let Some(entry) = secrets.get_mut(name) {
+                if let Some(entry) = content.secrets.get_mut(name) {
                     if entry.value != *value {
                         entry.value = value.clone();
                         replaced += 1;
                     }
                 } else {
-                    secrets.insert(name.clone(), new_entry(value.clone()));
+                    let entry = content.new_entry(name, value.clone());
+                    content.secrets.insert(name.clone(), entry);
                     added += 1;
                 }
             }
@@ -1163,7 +1218,7 @@ fn apply_edit(content: &mut Content, request: &Request) -> Result<Reply> {
 }
 
 fn save(
-    secrets: &mut BTreeMap<String, Entry>,
+    content: &mut Content,
     name: &str,
     value: Option<&Secret>,
     mode: Option<Mode>,
@@ -1174,19 +1229,18 @@ fn save(
     } else if mode.is_none() {
         return Err(Error::needs_fix("a save needs a value or a mode"));
     }
-    if let Some(entry) = secrets.get_mut(name) {
+    if let Some(entry) = content.secrets.get_mut(name) {
         if let Some(value) = value {
             entry.value = value.clone();
         }
         if let Some(mode) = mode {
-            entry.mode = StoredMode::Ask(mode);
+            entry.mode = mode;
         }
         return Ok(Reply::Replaced);
     }
-    let mut entry = new_entry(value.ok_or_else(|| Error::not_found(name))?.clone());
-    if let Some(mode) = mode {
-        entry.mode = StoredMode::Ask(mode);
-    }
-    secrets.insert(name.to_owned(), entry);
+    let value = value.ok_or_else(|| Error::not_found(name))?.clone();
+    let mut entry = content.new_entry(name, value);
+    entry.mode = mode.unwrap_or(entry.mode);
+    content.secrets.insert(name.to_owned(), entry);
     Ok(Reply::Done)
 }
