@@ -106,6 +106,23 @@ pub enum Request {
         change: Option<Setting>,
         password: Option<Secret>,
     },
+    SyncStatus {
+        /// Waits for the first check of each server since the vault opened.
+        wait: bool,
+    },
+    Connect {
+        address: Secret,
+        computer: String,
+        password: Option<Secret>,
+        new_password: Option<Secret>,
+        server_password: Option<Secret>,
+        name: Option<String>,
+    },
+    Refresh {
+        name: String,
+        password: Option<Secret>,
+        server_password: Option<Secret>,
+    },
     /// The reply carries the vault file as attachment.
     Backup,
     /// The backup file is the attachment.
@@ -122,6 +139,8 @@ pub enum Reply {
     Done,
     Unchanged,
     Replaced,
+    SyncStatus(BTreeMap<String, SyncState>),
+    Connected(String),
     Status(State),
     Names(Vec<(String, Mode)>),
     Value(Secret),
@@ -129,6 +148,10 @@ pub enum Reply {
     Asking(Vec<String>),
     /// Environment variables and their values.
     Values(Vec<(String, Secret)>),
+    StaleValues {
+        values: Vec<(String, Secret)>,
+        refused: Vec<String>,
+    },
     Imported {
         added: usize,
         replaced: usize,
@@ -220,6 +243,32 @@ pub enum Need {
     /// Same as `Password`, for a name that already has a value.
     PasswordToReplace,
     NewPassword,
+    ServerPassword,
+    /// The server is empty, so this password creates its vault.
+    NewServerPassword,
+    VaultName,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SyncState {
+    Current,
+    Offline,
+    NewPassword,
+    Refused,
+    Removed,
+}
+
+impl SyncState {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Current => "current",
+            Self::Offline => "offline",
+            Self::NewPassword => "new password",
+            Self::Refused => "refused",
+            Self::Removed => "removed",
+        }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

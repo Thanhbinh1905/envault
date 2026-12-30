@@ -27,7 +27,7 @@ use crate::{
     mapping::Mapping,
     polkit,
     popup::{self, Popup},
-    vault::{Approval, Vault},
+    vault::{Approval, Vault, sync::Sync},
 };
 
 const LISTEN_FD: i32 = 3;
@@ -38,8 +38,9 @@ const AUTO_LOCK_CHECK: Duration = Duration::from_secs(30);
 /// `envault approve` gives up before its connection does.
 const APPROVE_TIME: Duration = Duration::from_secs(100);
 
-struct Shared {
+pub(crate) struct Shared {
     broker: Mutex<Broker>,
+    pub(crate) sync: Sync,
     used: Condvar,
     /// Held while the dialog for the master password is open.
     password_dialog: Mutex<()>,
@@ -47,20 +48,24 @@ struct Shared {
 
 impl Shared {
     /// A panic cannot leave the vault half changed, because each write replaces it as a whole.
-    fn broker(&self) -> MutexGuard<'_, Broker> {
+    pub(crate) fn broker(&self) -> MutexGuard<'_, Broker> {
         self.broker.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 
 pub fn run() -> Result<()> {
     let listener = systemd_socket()?;
+    let path = files::vault_path()?;
     let shared = Arc::new(Shared {
-        broker: Mutex::new(Broker::new(Vault::new(files::vault_path()?))),
+        sync: Sync::new(path.with_file_name("sync")),
+        broker: Mutex::new(Broker::new(Vault::new(path))),
         used: Condvar::new(),
         password_dialog: Mutex::new(()),
     });
     let watched = Arc::clone(&shared);
     thread::Builder::new().spawn(move || auto_lock(&watched))?;
+    let syncing = Arc::clone(&shared);
+    thread::Builder::new().spawn(move || Sync::poll(syncing))?;
     for connection in listener.incoming() {
         let started = connection.and_then(|stream| {
             let shared = Arc::clone(&shared);
@@ -112,7 +117,7 @@ fn serve(mut stream: UnixStream, shared: &Arc<Shared>) -> io::Result<()> {
             (reply, Vec::new())
         }
         Ok((request, attachment)) => {
-            let answer = shared.broker().handle(request, &attachment);
+            let answer = shared.sync.handle(shared, request, &attachment);
             shared.used.notify_one();
             answer
         }

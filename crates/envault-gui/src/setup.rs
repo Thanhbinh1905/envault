@@ -308,8 +308,8 @@ fn import_file(app: &Rc<App>, path: PathBuf, onboarding: bool) {
         sheet.set_can_close(false);
         glib::spawn_future_local(async move {
             let result = async {
-                let request = daemon::blocking(move || setup::import_dotenv(&path, &prefix)).await?;
-                match app.send(|_| request).await? {
+                let import = daemon::blocking(move || setup::import_dotenv(&path, &prefix)).await?;
+                match app.store_new(import).await? {
                     Reply::Imported { added, .. } => Ok(added),
                     Reply::Need(Need::PasswordToReplace) => {
                         Err(Error::needs_fix("some secret names already exist. Use another prefix to import without replacing them"))

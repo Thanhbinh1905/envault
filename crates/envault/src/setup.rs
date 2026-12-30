@@ -7,7 +7,7 @@ use crate::{
     dotenv,
     error::{Error, Result},
     files,
-    ipc::Request,
+    ipc::{Request, Secret},
     popup, vault,
 };
 
@@ -83,7 +83,10 @@ pub fn start_at_login(enabled: bool) -> Result<()> {
     write(&path, entry.as_bytes())
 }
 
-pub fn import_dotenv(path: &Path, prefix: &str) -> Result<Request> {
+pub fn import_dotenv(
+    path: &Path,
+    prefix: &str,
+) -> Result<impl Fn(Option<Secret>) -> Request + use<>> {
     vault::check_prefix(prefix)?;
     let secrets = dotenv::read(path)?
         .into_iter()
@@ -93,10 +96,10 @@ pub fn import_dotenv(path: &Path, prefix: &str) -> Result<Request> {
     if secrets.is_empty() {
         return Err(Error::needs_fix("the file has no values to import"));
     }
-    Ok(Request::Import {
-        secrets,
+    Ok(move |password| Request::Import {
+        secrets: secrets.clone(),
         prefix_is_chosen: true,
-        password: None,
+        password,
         new_password: None,
     })
 }

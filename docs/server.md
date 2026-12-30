@@ -10,6 +10,7 @@
    ```
 
 3. Copy the `https://vault.example.com/#CODE` link from `Pair the first computer:`. Give the link only to the first computer. Caddy obtains the HTTPS certificate and redirects HTTP to HTTPS.
+4. On the first computer, run `envault sync 'https://vault.example.com/#CODE'` with that link. Choose a name for the server vault when prompted. `envault sync` lists it next to the local vault. See [server vault states](reference.md#server-vaults).
 
 The `vault` volume keeps the computer registry and Git history. Keep that volume when you stop or upgrade the server. To upgrade, run `docker compose pull` and `docker compose up -d` with the same `DOMAIN`.
 

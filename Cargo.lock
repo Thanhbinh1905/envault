@@ -727,11 +727,13 @@ name = "envault"
 version = "0.4.0"
 dependencies = [
  "age",
+ "base64",
  "clap",
  "nix",
  "rpassword",
  "serde",
  "serde_json",
+ "sha2",
  "toml_edit",
  "zeroize",
 ]

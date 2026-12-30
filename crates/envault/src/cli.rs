@@ -17,7 +17,7 @@ use crate::{
     axi, child, client, daemon, dotenv,
     error::{Error, Result},
     files, install,
-    ipc::{Need, Question, Reply, Request, Secret, State},
+    ipc::{Need, Question, Reply, Request, Secret, State, SyncState},
     manifest::{self, Manifest},
     polkit,
     popup::{self, Popup},
@@ -74,6 +74,17 @@ enum Command {
     List,
     /// Show the state of the daemon and the vault
     Status,
+    /// List server vaults, or connect one using a pairing link or SSH address
+    Sync {
+        #[arg(value_name = "LINK_OR_SSH", conflicts_with = "refresh")]
+        address: Option<String>,
+        /// Name of this computer on the HTTPS server (defaults to its hostname)
+        #[arg(long, requires = "address")]
+        computer: Option<String>,
+        /// Check one connected vault now and ask for its new password if needed
+        #[arg(long, value_name = "VAULT")]
+        refresh: Option<String>,
+    },
     /// Open the vault until `lock`, logout or shutdown
     Unlock,
     /// Lock the vault and wipe its values from memory
@@ -168,6 +179,11 @@ pub fn run(user_umask: FileMode) -> Result<u8> {
         Command::Set { name, stdin } => set(name, stdin),
         Command::List => list(),
         Command::Status => status(),
+        Command::Sync {
+            address,
+            computer,
+            refresh,
+        } => sync(address, computer, refresh),
         Command::Unlock => unlock(),
         Command::Lock => match client::request(&Request::Lock)? {
             Reply::Done => print("Locked.\n"),
@@ -270,7 +286,7 @@ fn import(file: PathBuf, prefix: Option<String>, user_umask: FileMode) -> Result
     let reply = Prompt::terminal().request(|answers| Request::Import {
         secrets: secrets.clone(),
         prefix_is_chosen,
-        password: answers.password_to_replace.clone(),
+        password: answers.password_to_store(),
         new_password: answers.new_password.clone(),
     })?;
     let Reply::Imported { added, replaced } = reply else {
@@ -404,7 +420,7 @@ fn set(name: String, stdin: bool) -> Result<()> {
     let reply = prompt.request(|answers| Request::Set {
         name: name.clone(),
         value: value.clone(),
-        password: answers.password_to_replace.clone(),
+        password: answers.password_to_store(),
         new_password: answers.new_password.clone(),
     })?;
     match reply {
@@ -430,6 +446,21 @@ fn list() -> Result<()> {
     let Reply::Names(names) = Prompt::terminal().request(|_| Request::List)? else {
         return Err(Error::version_mismatch());
     };
+    if let Ok(Reply::SyncStatus(vaults)) = client::request(&Request::SyncStatus { wait: false }) {
+        for (name, state) in vaults {
+            if state != SyncState::Refused {
+                continue;
+            }
+            let prefix = format!("{name}/");
+            if names.iter().any(|(secret, _)| secret.starts_with(&prefix)) {
+                client::warn_refused(&name);
+            } else {
+                eprintln!(
+                    "envault: {name}: refused, and this computer lists no secrets from it. Check the server vault, or connect it again with `envault sync <link or SSH address>`."
+                );
+            }
+        }
+    }
     if names.is_empty() {
         return print("The vault holds no secrets.\n");
     }
@@ -466,6 +497,47 @@ pub fn state() -> Result<(&'static str, State)> {
     }
     match client::request(&Request::Status)? {
         Reply::Status(vault) => Ok((RUNNING, vault)),
+        _ => Err(Error::version_mismatch()),
+    }
+}
+
+fn sync(address: Option<String>, computer: Option<String>, refresh: Option<String>) -> Result<()> {
+    let prompt = Prompt::terminal();
+    let reply = if let Some(address) = address {
+        let address = Secret::new(address);
+        let computer = computer.unwrap_or_else(|| {
+            fs::read_to_string("/proc/sys/kernel/hostname")
+                .map_or_else(|_| String::new(), |name| name.trim().to_owned())
+        });
+        client::ensure_installed()?;
+        prompt.request(|answers| Request::Connect {
+            address: address.clone(),
+            computer: computer.clone(),
+            password: answers.password.clone(),
+            new_password: answers.new_password.clone(),
+            server_password: answers.server_password.clone(),
+            name: answers.vault_name.clone(),
+        })?
+    } else if let Some(name) = &refresh {
+        prompt.request(|answers| Request::Refresh {
+            name: name.clone(),
+            password: answers.password.clone(),
+            server_password: answers.server_password.clone(),
+        })?
+    } else {
+        prompt.request(|_| Request::SyncStatus { wait: true })?
+    };
+    match reply {
+        Reply::Connected(name) => print(&format!("Connected {name}.\n")),
+        Reply::SyncStatus(vaults) => {
+            if refresh.is_none() {
+                print("This computer: not connected\n")?;
+            }
+            for (name, state) in vaults {
+                print(&format!("{name}: {}\n", state.name()))?;
+            }
+            Ok(())
+        }
         _ => Err(Error::version_mismatch()),
     }
 }
@@ -611,8 +683,19 @@ fn restore(file: PathBuf) -> Result<()> {
 #[derive(Default)]
 struct Answers {
     password: Option<Secret>,
+    is_password_needed: bool,
     password_to_replace: Option<Secret>,
     new_password: Option<Secret>,
+    server_password: Option<Secret>,
+    vault_name: Option<String>,
+}
+
+impl Answers {
+    /// Leaves out a password typed only to unlock, so that replacing a value still asks.
+    fn password_to_store(&self) -> Option<Secret> {
+        let needed = self.password.as_ref().filter(|_| self.is_password_needed);
+        self.password_to_replace.as_ref().or(needed).cloned()
+    }
 }
 
 struct Prompt {
@@ -633,13 +716,28 @@ impl Prompt {
             match client::request(&build(&answers))? {
                 Reply::Need(Need::Unlock) => answers.password = Some(self.unlock()?),
                 Reply::Need(Need::Password) => {
-                    answers.password = Some(self.ask("Master password")?);
+                    if answers.password.is_none() {
+                        answers.password = Some(self.ask("Master password")?);
+                    }
+                    answers.is_password_needed = true;
                 }
                 Reply::Need(Need::PasswordToReplace) => {
                     answers.password_to_replace =
                         Some(self.ask("Master password to replace the stored value")?);
                 }
-                Reply::Need(Need::NewPassword) => answers.new_password = Some(self.ask_new()?),
+                Reply::Need(Need::NewPassword) => {
+                    answers.new_password = Some(self.ask_new("master password")?);
+                }
+                Reply::Need(Need::ServerPassword) if answers.server_password.is_none() => {
+                    answers.server_password = Some(self.ask("Server vault password")?);
+                }
+                Reply::Need(Need::NewServerPassword) if answers.server_password.is_none() => {
+                    answers.server_password = Some(self.ask_new("server vault password")?);
+                }
+                Reply::Need(Need::VaultName) if answers.vault_name.is_none() => {
+                    self.check()?;
+                    answers.vault_name = Some(read_line("Name for this server vault: ")?);
+                }
                 reply => return Ok(reply),
             }
         }
@@ -658,13 +756,14 @@ impl Prompt {
         Ok(password)
     }
 
-    fn ask_new(&self) -> Result<Secret> {
-        let password =
-            self.ask("New master password (12+ characters from three unrelated words)")?;
+    fn ask_new(&self, kind: &str) -> Result<Secret> {
+        let password = self.ask(&format!(
+            "New {kind} (12+ characters from three unrelated words)"
+        ))?;
         if password.chars().count() < 12 {
-            return Err(Error::needs_fix(
-                "the master password needs at least 12 characters. Use three unrelated words.",
-            ));
+            return Err(Error::needs_fix(format!(
+                "the {kind} needs at least 12 characters. Use three unrelated words."
+            )));
         }
         if password != self.ask("Repeat the new password")? {
             return Err(Error::needs_fix(

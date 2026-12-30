@@ -1,3 +1,5 @@
+pub(crate) mod sync;
+
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
@@ -14,7 +16,7 @@ use crate::{
     dotenv,
     error::{Error, Result},
     files,
-    ipc::{Need, Reply, Request, Secret, State, show_command, to_json},
+    ipc::{Need, Reply, Request, Secret, State, SyncState, show_command, to_json},
     mapping::{Entry as Wanted, Mapping},
     popup::Popup,
     seal,
@@ -186,16 +188,30 @@ impl Content {
         serde_json::from_slice(&plain).map_err(|_| seal::damaged())
     }
 
-    fn seal(&self, password: &Secret) -> Result<Vec<u8>> {
-        seal::seal(&to_json(self)?, password)
+    fn check_local(&self) -> Result<()> {
+        if self.name.is_some() {
+            return Err(Error::needs_fix(
+                "this is a server vault. Use `envault sync` to connect it.",
+            ));
+        }
+        for name in self.server_passwords.keys() {
+            sync::check_vault_name(name)?;
+            if self
+                .secrets
+                .keys()
+                .chain(self.items.keys())
+                .any(|key| key == name || sync::under(name, key))
+            {
+                return Err(Error::needs_fix(format!(
+                    "the local vault and a server vault both use {name}/"
+                )));
+            }
+        }
+        Ok(())
     }
 
-    fn mappings(&self, wanted: &Wanted) -> Vec<Mapping> {
-        if let Some(mapping) = wanted.mapping() {
-            return vec![mapping.clone()];
-        }
-        let names = self.secrets.keys().filter(|name| wanted.covers(name));
-        names.map(|name| Mapping::plain(name)).collect()
+    fn seal(&self, password: &Secret) -> Result<Vec<u8>> {
+        seal::seal(&to_json(self)?, password)
     }
 }
 
@@ -206,9 +222,56 @@ struct Open {
     on_disk: Vec<u8>,
     last_use: Duration,
     approvals: Approvals,
+    servers: BTreeMap<String, sync::View>,
 }
 
 impl Open {
+    fn secrets(&self) -> impl Iterator<Item = (&String, &Entry)> {
+        self.content.secrets.iter().chain(
+            self.servers
+                .values()
+                .filter_map(|view| view.content.as_ref())
+                .flat_map(|content| &content.secrets),
+        )
+    }
+
+    fn entry(&self, name: &str) -> Option<&Entry> {
+        let first = name.split_once('/')?.0;
+        if self.content.server_passwords.contains_key(first) {
+            return self.servers.get(first)?.content.as_ref()?.secrets.get(name);
+        }
+        self.content.secrets.get(name)
+    }
+
+    fn mappings(&self, wanted: &Wanted) -> Vec<Mapping> {
+        if let Some(mapping) = wanted.mapping() {
+            return vec![mapping.clone()];
+        }
+        self.secrets()
+            .filter(|(name, _)| wanted.covers(name))
+            .map(|(name, _)| Mapping::plain(name))
+            .collect()
+    }
+
+    fn missing(&self, name: &str) -> Error {
+        self.closed_server(name)
+            .unwrap_or_else(|| Error::not_found(name))
+    }
+
+    fn closed_server(&self, name: &str) -> Option<Error> {
+        let name = name.split('/').next()?;
+        let view = self.servers.get(name)?;
+        view.content
+            .is_none()
+            .then(|| sync::state_error(name, view.state))
+    }
+
+    fn end_approvals(&mut self, is_ended: impl Fn(&str) -> bool) {
+        let mut approvals = std::mem::take(&mut self.approvals);
+        approvals.end(self, is_ended);
+        self.approvals = approvals;
+    }
+
     fn check(&self, password: &Secret) -> Result<()> {
         if same(password, &self.password) {
             return Ok(());
@@ -239,13 +302,20 @@ struct NextRun {
 pub struct Vault {
     path: PathBuf,
     open: Option<Open>,
+    session: u64,
+    reserved: BTreeSet<String>,
 }
 
 pub type Outcome = std::result::Result<Reply, Reply>;
 
 impl Vault {
     pub fn new(path: PathBuf) -> Self {
-        Self { path, open: None }
+        Self {
+            path,
+            open: None,
+            session: 0,
+            reserved: BTreeSet::new(),
+        }
     }
 
     pub fn handle(&mut self, request: Request, attachment: &[u8]) -> (Reply, Vec<u8>) {
@@ -278,6 +348,9 @@ impl Vault {
             Request::Approvals => self.approvals(),
             Request::Revoke { name } => self.revoke(&name),
             Request::Start { .. }
+            | Request::SyncStatus { .. }
+            | Request::Connect { .. }
+            | Request::Refresh { .. }
             | Request::Pending
             | Request::Allow { .. }
             | Request::Deny { .. } => Err(Error::version_mismatch().into()),
@@ -329,10 +402,9 @@ impl Vault {
     }
 
     fn list(&mut self) -> Outcome {
-        let secrets = &self.existing()?.content.secrets;
+        let open = self.existing()?;
         Ok(Reply::Names(
-            secrets
-                .iter()
+            open.secrets()
                 .filter_map(|(name, entry)| match entry.mode {
                     StoredMode::Ask(mode) => Some((name.clone(), mode)),
                     StoredMode::Blocked => None,
@@ -366,18 +438,22 @@ impl Vault {
             message: format!("cannot open {}: {}", self.path.display(), error.message),
             ..error
         })?;
+        content.check_local()?;
         let sealed = if content.format == 1 {
             content.format = FORMAT;
             self.convert(&sealed, &content, &password)?
         } else {
             sealed
         };
+        let servers = self.load_server_views(&content);
+        self.session += 1;
         self.open = Some(Open {
             password,
             content,
             on_disk: sealed,
             last_use: now(),
             approvals: Approvals::default(),
+            servers,
         });
         Ok(Reply::Done)
     }
@@ -537,9 +613,9 @@ impl Vault {
     fn show(&mut self, name: &str, password: Option<Secret>) -> Outcome {
         self.require(name)?;
         let open = self.authorized(password, Need::Password)?;
-        let entry = open.content.secrets.get(name);
+        let entry = open.entry(name);
         Ok(Reply::Value(
-            entry.ok_or_else(|| Error::not_found(name))?.value.clone(),
+            entry.ok_or_else(|| open.missing(name))?.value.clone(),
         ))
     }
 
@@ -607,11 +683,8 @@ impl Vault {
         let mut unapproved = Vec::new();
         for mapping in &mappings {
             let name = &mapping.secret;
-            let entry = open.content.secrets.get(name);
-            let approved = match entry
-                .ok_or_else(|| Error::not_found(name))?
-                .run_mode(name)?
-            {
+            let entry = open.entry(name);
+            let approved = match entry.ok_or_else(|| open.missing(name))?.run_mode(name)? {
                 Mode::Never => true,
                 Mode::Once => open.approvals.held.contains(mapping),
                 Mode::Always => false,
@@ -633,11 +706,14 @@ impl Vault {
 
     /// Finds the names that `<prefix>/*` stands for now.
     fn resolve(&mut self, wanted: &[Wanted]) -> std::result::Result<Vec<Mapping>, Reply> {
-        let content = &self.existing()?.content;
+        let open = self.existing()?;
         let mut mappings = Vec::new();
         for entry in wanted {
-            let found = content.mappings(entry);
+            let found = open.mappings(entry);
             if found.is_empty() {
+                if let Some(error) = open.closed_server(entry.prefix()) {
+                    return Err(error.into());
+                }
                 return Err(Error::needs_fix(format!(
                     "{entry} matches no secret. `envault list` shows the names."
                 ))
@@ -651,28 +727,45 @@ impl Vault {
 
     pub fn values(&mut self, wanted: &[Wanted]) -> Outcome {
         let mappings = self.resolve(wanted)?;
-        let secrets = &self.existing()?.content.secrets;
+        let open = self.existing()?;
         let mut values = Vec::with_capacity(mappings.len());
+        let mut refused = BTreeSet::new();
         for Mapping { secret, variable } in mappings {
-            let entry = secrets.get(&secret);
-            let entry = entry.ok_or_else(|| Error::not_found(&secret))?;
+            if let Some((name, _)) = secret.split_once('/')
+                && open
+                    .servers
+                    .get(name)
+                    .is_some_and(|view| view.state == SyncState::Refused)
+            {
+                refused.insert(name.to_owned());
+            }
+            let entry = open.entry(&secret);
+            let entry = entry.ok_or_else(|| open.missing(&secret))?;
             entry.run_mode(&secret)?;
             values.push((variable, entry.value.clone()));
         }
-        Ok(Reply::Values(values))
+        if refused.is_empty() {
+            Ok(Reply::Values(values))
+        } else {
+            Ok(Reply::StaleValues {
+                values,
+                refused: refused.into_iter().collect(),
+            })
+        }
     }
 
     /// Records an Allow for the `once` secrets among these.
     pub fn approve(&mut self, mappings: &[Mapping]) -> std::result::Result<(), Reply> {
         let open = self.existing()?;
-        let secrets = &open.content.secrets;
-        let once = |mapping: &&Mapping| {
-            let entry = secrets.get(&mapping.secret);
-            entry.is_some_and(|entry| entry.mode == StoredMode::Ask(Mode::Once))
-        };
-        open.approvals
-            .held
-            .extend(mappings.iter().filter(once).cloned());
+        let once: Vec<_> = mappings
+            .iter()
+            .filter(|mapping| {
+                open.entry(&mapping.secret)
+                    .is_some_and(|entry| entry.mode == StoredMode::Ask(Mode::Once))
+            })
+            .cloned()
+            .collect();
+        open.approvals.held.extend(once);
         Ok(())
     }
 
@@ -700,12 +793,14 @@ impl Vault {
             }
             Err(reply) => return Err(reply),
         };
-        let content = &open.content;
-        let next_runs = open.approvals.next_runs().iter();
+        open.approvals.next_runs();
         Ok(Reply::Approvals {
-            next_runs: next_runs
+            next_runs: open
+                .approvals
+                .next_runs
+                .iter()
                 .map(|NextRun { key, .. }| {
-                    let secrets = key.entries.iter().flat_map(|entry| content.mappings(entry));
+                    let secrets = key.entries.iter().flat_map(|entry| open.mappings(entry));
                     let secrets: Vec<_> = secrets.map(|mapping| mapping.to_string()).collect();
                     let command = show_command(&key.command);
                     let folder = &key.folder_path;
@@ -719,13 +814,11 @@ impl Vault {
     fn revoke(&mut self, name: &str) -> Outcome {
         let revoked = match self.existing() {
             Ok(open) => {
-                let content = &open.content;
-                let approvals = &mut open.approvals;
                 let count =
                     |approvals: &mut Approvals| approvals.held.len() + approvals.next_runs().len();
-                let before = count(approvals);
-                approvals.end(content, |secret| secret == name);
-                count(approvals) < before
+                let before = count(&mut open.approvals);
+                open.end_approvals(|secret| secret == name);
+                count(&mut open.approvals) < before
             }
             Err(Reply::Need(Need::Unlock)) => false,
             Err(reply) => return Err(reply),
@@ -750,6 +843,7 @@ impl Vault {
             message: format!("{} Nothing was changed.", sentence(&error.message)),
             ..error
         })?;
+        content.check_local()?;
         let kept_old = files::read_optional(&self.path)?.is_some();
         if only_if_empty && kept_old {
             return Err(vault_exists().into());
@@ -831,8 +925,8 @@ impl Vault {
 
     fn require(&mut self, name: &str) -> std::result::Result<(), Reply> {
         let open = self.existing()?;
-        if !open.content.secrets.contains_key(name) {
-            return Err(Error::not_found(name).into());
+        if open.entry(name).is_none() {
+            return Err(open.missing(name).into());
         }
         Ok(())
     }
@@ -890,18 +984,27 @@ impl Vault {
         let sealed = content.seal(&password)?;
         self.create_folder()?;
         self.replace(&sealed)?;
-        let approvals = self.open.take().map(|mut open| {
-            let old = &open.content;
-            let is_changed = |name: &str| old.secrets.get(name) != content.secrets.get(name);
-            open.approvals.end(old, is_changed);
-            open.approvals
-        });
+        let (approvals, servers) = match self.open.take() {
+            Some(mut open) => {
+                let old = &open.content;
+                let mut approvals = std::mem::take(&mut open.approvals);
+                approvals.end(&open, |name| {
+                    old.secrets.get(name) != content.secrets.get(name)
+                });
+                (approvals, open.servers)
+            }
+            None => {
+                self.session += 1;
+                (Approvals::default(), BTreeMap::new())
+            }
+        };
         self.open = Some(Open {
             password,
             content,
             on_disk: sealed,
             last_use: now(),
-            approvals: approvals.unwrap_or_default(),
+            approvals,
+            servers,
         });
         Ok(())
     }
@@ -913,11 +1016,11 @@ impl Vault {
 }
 
 impl Approvals {
-    fn end(&mut self, content: &Content, is_ended: impl Fn(&str) -> bool) {
+    fn end(&mut self, open: &Open, is_ended: impl Fn(&str) -> bool) {
         self.held.retain(|mapping| !is_ended(&mapping.secret));
         self.next_runs().retain(|next| {
             let entries = next.key.entries.iter();
-            let mut secrets = entries.flat_map(|entry| content.mappings(entry));
+            let mut secrets = entries.flat_map(|entry| open.mappings(entry));
             secrets.all(|mapping| !is_ended(&mapping.secret))
         });
     }
