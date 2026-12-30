@@ -411,6 +411,10 @@ impl App {
         self.restore_notice.borrow().clone()
     }
 
+    pub fn is_signed_in(&self) -> bool {
+        self.password.borrow().is_some()
+    }
+
     pub fn secret_count(&self) -> Option<usize> {
         self.main.borrow().as_ref().map(|main| main.secret_count())
     }

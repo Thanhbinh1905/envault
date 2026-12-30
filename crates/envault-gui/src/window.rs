@@ -215,7 +215,8 @@ impl Main {
     }
 
     fn sidebar(self: &Rc<Self>, title: &gtk::Label) -> adw::ToolbarView {
-        let tabs = gtk::ListBox::builder().selection_mode(gtk::SelectionMode::Browse).margin_top(6).build();
+        // GTK can change the focused row when the sidebar reappears after a resize.
+        let tabs = gtk::ListBox::builder().selection_mode(gtk::SelectionMode::None).margin_top(6).build();
         for (icon, name) in [("dialog-password", "Secrets"), ("emblem-system", "Settings")] {
             let image = gtk::Image::from_icon_name(&format!("{icon}-symbolic"));
             let label = kit::label(name, "");
@@ -225,13 +226,27 @@ impl Main {
             } else {
                 kit::row(11, &[image.upcast_ref(), label.upcast_ref()])
             };
-            tabs.append(&gtk::ListBoxRow::builder().child(&tab).build());
+            let row = gtk::ListBoxRow::builder().child(&tab).build();
+            row.update_state(&[gtk::accessible::State::Selected(Some(name == "Secrets"))]);
+            if name == "Secrets" {
+                row.add_css_class("current");
+            }
+            tabs.append(&row);
         }
         let (main, title) = (Rc::downgrade(self), title.clone());
-        tabs.connect_row_selected(move |_, row| {
-            let (Some(main), Some(row)) = (main.upgrade(), row) else {
-                return;
-            };
+        tabs.connect_row_activated(move |tabs, row| {
+            let Some(main) = main.upgrade() else { return };
+            for index in 0..2 {
+                if let Some(tab) = tabs.row_at_index(index) {
+                    let current = index == row.index();
+                    if current {
+                        tab.add_css_class("current");
+                    } else {
+                        tab.remove_css_class("current");
+                    }
+                    tab.update_state(&[gtk::accessible::State::Selected(Some(current))]);
+                }
+            }
             let page = ["Secrets", "Settings"][row.index().clamp(0, 1) as usize];
             main.pages.set_visible_child_name(page);
             title.set_label(page);
@@ -239,7 +254,6 @@ impl Main {
                 main.split.set_show_sidebar(false);
             }
         });
-        tabs.select_row(tabs.row_at_index(0).as_ref());
 
         let brand = kit::row(9, &[kit::logo(26).upcast_ref(), kit::label("envault", "ttl").upcast_ref()]);
         brand.set_margin_start(12);
@@ -260,7 +274,7 @@ impl Main {
             return Err(Error::version_mismatch());
         };
         self.settings.load().await?;
-        self.settings_indicator.set_visible(self.settings.backup_is_stale());
+        self.settings_indicator.set_visible(!secrets.is_empty() && self.settings.backup_is_stale());
         let is_same = *self.secrets.borrow() == secrets && *self.held.borrow() == held;
         if is_same && self.rows.borrow().is_some() {
             return Ok(());

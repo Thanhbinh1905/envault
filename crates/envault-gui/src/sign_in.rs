@@ -5,12 +5,7 @@ use std::rc::Rc;
 use adw::prelude::*;
 use gtk::glib;
 
-use crate::{
-    app::App,
-    daemon, kit,
-    secret::{Dialog, Edit},
-    settings,
-};
+use crate::{app::App, daemon, kit, secret::Edit, settings, setup};
 
 const LOGO: i32 = 64;
 
@@ -83,13 +78,13 @@ pub fn password(app: &Rc<App>, heading: Option<&gtk::Label>, kept: Option<&Edit>
 }
 
 pub fn no_vault(app: &Rc<App>) -> gtk::Widget {
-    let button = kit::button("Add the first secret", "primary");
+    let button = kit::button("New vault on this computer", "primary");
     let this = Rc::clone(app);
-    button.connect_clicked(move |_| Dialog::first(&this));
-    let restore = kit::button("Restore a backup", "ghost");
+    button.connect_clicked(move |_| setup::create(&this));
+    let restore = kit::button("Restore a backup file", "ghost");
     let this = Rc::clone(app);
-    restore.connect_clicked(move |_| settings::restore_vault(&this));
-    let heading = heading("No vault on this machine yet");
+    restore.connect_clicked(move |_| settings::restore_first_vault(&this));
+    let heading = heading("Where is your vault?");
     screen(&kit::column(16, &[kit::logo(LOGO).upcast_ref(), heading.upcast_ref(), button.upcast_ref(), restore.upcast_ref()]))
 }
 
@@ -142,10 +137,13 @@ fn centered(text: &str, classes: &str) -> gtk::Label {
 
 fn screen(form: &gtk::Box) -> gtk::Widget {
     let form = kit::class(form.clone(), "signin");
-    form.set_halign(gtk::Align::Center);
-    form.set_valign(gtk::Align::Center);
-    form.set_margin_bottom(48);
-    let scroller = gtk::ScrolledWindow::builder().hscrollbar_policy(gtk::PolicyType::Never).child(&form).build();
+    let clamp = adw::Clamp::builder().maximum_size(400).tightening_threshold(330).child(&form).build();
+    clamp.set_valign(gtk::Align::Center);
+    clamp.set_margin_start(24);
+    clamp.set_margin_end(24);
+    clamp.set_margin_top(16);
+    clamp.set_margin_bottom(48);
+    let scroller = gtk::ScrolledWindow::builder().hscrollbar_policy(gtk::PolicyType::Never).child(&clamp).build();
     let view = adw::ToolbarView::builder().content(&scroller).build();
     view.add_top_bar(&adw::HeaderBar::builder().show_title(false).build());
     view.upcast()

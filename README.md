@@ -52,6 +52,10 @@ To update an app install, run the default `curl` command above again. After remo
 
 ## First run
 
+Open envault from your applications menu. Create a vault on this computer or restore an encrypted backup. After setup, add a secret or import a `.env` file. The app leaves the original `.env` file unchanged and doesn't create an `envault.toml`.
+
+On a machine without the app, use the CLI:
+
 ```sh
 mkdir ~/envault-demo && cd ~/envault-demo
 echo 'DEMO_KEY=not-a-real-key' > .env
@@ -91,7 +95,7 @@ Open envault from your applications menu, or run `envault-gui`.
 
 ## Agents
 
-Agents use `envault axi run`, which follows the same ask modes. The script installer adds a [skill](skills/envault/SKILL.md) for Claude Code and Codex. The `.deb` installs the skill at `/usr/share/envault/SKILL.md` without writing to a home folder. To add it for the current user:
+Agents use `envault axi run`, which follows the same ask modes. The app offers to install the [skill](skills/envault/SKILL.md) for Claude Code and Codex during setup. The script installer also installs it. If you add an agent after setup, copy the skill from the `.deb` install:
 
 ```sh
 if [ -d "$HOME/.claude" ]; then

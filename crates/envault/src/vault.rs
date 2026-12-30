@@ -210,6 +210,7 @@ impl Vault {
             Request::List => self.list(),
             Request::Lock => self.lock(),
             Request::Unlock { password } => self.unlock(password),
+            Request::Create { password } => self.create_empty(password),
             Request::Set {
                 name,
                 value,
@@ -251,7 +252,8 @@ impl Vault {
                 file = bytes;
                 Reply::Done
             }),
-            Request::Restore { password } => self.restore(attachment, &password),
+            Request::Restore { password } => self.restore(attachment, &password, false),
+            Request::RestoreNew { password } => self.restore(attachment, &password, true),
         };
         (outcome.unwrap_or_else(|reply| reply), file)
     }
@@ -439,6 +441,13 @@ impl Vault {
             added: added - unchanged - replaced,
             replaced,
         })
+    }
+
+    fn create_empty(&mut self, password: Secret) -> Outcome {
+        if self.path.try_exists().map_err(Error::from)? {
+            return Err(vault_exists().into());
+        }
+        self.create(BTreeMap::new(), None, Some(password))
     }
 
     fn create(
@@ -675,12 +684,15 @@ impl Vault {
         Ok(sealed)
     }
 
-    fn restore(&mut self, backup: &[u8], password: &Secret) -> Outcome {
+    fn restore(&mut self, backup: &[u8], password: &Secret, only_if_empty: bool) -> Outcome {
         let content = Content::unseal(backup, password).map_err(|error| Error {
             message: format!("{} Nothing was changed.", sentence(&error.message)),
             ..error
         })?;
         let kept_old = files::read_optional(&self.path)?.is_some();
+        if only_if_empty && kept_old {
+            return Err(vault_exists().into());
+        }
         self.create_folder()?;
         let recovery = if kept_old {
             Some(files::keep_dated_copy(&self.path).map_err(|error| {
@@ -896,6 +908,10 @@ pub fn check_value(value: &str) -> Result<()> {
         return Err(Error::needs_fix("the value is larger than 1 MiB"));
     }
     Ok(())
+}
+
+fn vault_exists() -> Error {
+    Error::needs_fix("a vault already exists. Sign in to use it")
 }
 
 pub fn check_password(password: &str) -> Result<()> {

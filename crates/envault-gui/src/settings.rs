@@ -365,6 +365,15 @@ fn backup_failed(app: &Rc<App>, path: std::path::PathBuf, error: daemon::BackupE
     alert.present(Some(&app.window));
 }
 
+pub fn restore_first_vault(app: &Rc<App>) {
+    let app = Rc::clone(app);
+    glib::spawn_future_local(async move {
+        if let Some(path) = backup_file(&app).await {
+            restore_dialog(&app, path, true, true);
+        }
+    });
+}
+
 pub fn restore_vault(app: &Rc<App>) {
     let app = Rc::clone(app);
     glib::spawn_future_local(async move {
@@ -395,7 +404,7 @@ pub fn restore_vault(app: &Rc<App>) {
         };
         let Some(path) = path else { return };
         let no_vault = matches!(daemon::status().await, Ok(State::None));
-        restore_dialog(&app, path, no_vault);
+        restore_dialog(&app, path, no_vault, false);
     });
 }
 
@@ -428,7 +437,7 @@ fn is_active_vault(path: &std::path::Path) -> bool {
     path == vault.as_path() || path.canonicalize().ok().zip(vault.canonicalize().ok()).is_some_and(|(selected, active)| selected == active)
 }
 
-fn dialog_cancelled(error: &glib::Error) -> bool {
+pub(crate) fn dialog_cancelled(error: &glib::Error) -> bool {
     error.matches(gtk::DialogError::Dismissed) || error.matches(gtk::DialogError::Cancelled) || error.matches(gtk::gio::IOErrorEnum::Cancelled)
 }
 
@@ -482,7 +491,7 @@ fn file_date(path: &std::path::Path) -> String {
         .map_or_else(|| "Date unavailable".to_owned(), |date| date_time_text(&date))
 }
 
-fn restore_dialog(app: &Rc<App>, path: std::path::PathBuf, no_vault: bool) {
+fn restore_dialog(app: &Rc<App>, path: std::path::PathBuf, no_vault: bool, first: bool) {
     let password = kit::password();
     let problem = kit::problem();
     let busy = kit::Busy::new();
@@ -520,8 +529,12 @@ fn restore_dialog(app: &Rc<App>, path: std::path::PathBuf, no_vault: bool) {
     busy.controls(&body);
     let content = kit::column(18, &[busy.widget.upcast_ref(), body.upcast_ref()]);
     kit::fill_dialog(&dialog, &content);
-    let closed = dialog.clone();
-    cancel.connect_clicked(move |_| closed.force_close());
+    let closed = dialog.downgrade();
+    cancel.connect_clicked(move |_| {
+        if let Some(dialog) = closed.upgrade() {
+            dialog.force_close();
+        }
+    });
     let problem_changed = problem.clone();
     let input_changed = password.clone();
     password.connect_changed(move |_| {
@@ -530,9 +543,10 @@ fn restore_dialog(app: &Rc<App>, path: std::path::PathBuf, no_vault: bool) {
     });
     let is_busy = Rc::new(Cell::default());
     let (restore_app, restore_dialog, restore_password, restore_problem, restore_busy) =
-        (Rc::clone(app), dialog.clone(), password.clone(), problem.clone(), busy.clone());
+        (Rc::clone(app), dialog.downgrade(), password.clone(), problem.clone(), busy.clone());
     let restore_running = Rc::clone(&is_busy);
     restore.connect_clicked(move |_| {
+        let Some(dialog) = restore_dialog.upgrade() else { return };
         if restore_running.replace(true) {
             return;
         }
@@ -544,11 +558,11 @@ fn restore_dialog(app: &Rc<App>, path: std::path::PathBuf, no_vault: bool) {
             return kit::retry(&restore_password);
         }
         kit::show_problem(&restore_problem, "");
-        restore_dialog.set_can_close(false);
+        dialog.set_can_close(false);
         restore_busy.set(true, "Restoring the vault…");
         let (app, dialog, input, problem, busy, path, running) = (
             Rc::clone(&restore_app),
-            restore_dialog.clone(),
+            dialog,
             restore_password.clone(),
             restore_problem.clone(),
             restore_busy.clone(),
@@ -558,7 +572,7 @@ fn restore_dialog(app: &Rc<App>, path: std::path::PathBuf, no_vault: bool) {
         glib::spawn_future_local(async move {
             let result = async {
                 daemon::ensure_installed().await?;
-                daemon::restore(path, entered).await
+                daemon::restore(path, entered.clone(), first).await
             }
             .await;
             match result {
@@ -568,7 +582,11 @@ fn restore_dialog(app: &Rc<App>, path: std::path::PathBuf, no_vault: bool) {
                     let notice = format!("Sign in with the backup's master password.{previous}");
                     let warning = warning.map(|_| "Warning: the backup date in Settings may be wrong. Make a new backup.".to_owned());
                     dialog.force_close();
-                    app.restored_backup(RestoreNotice { text: notice, warning });
+                    if first && app.sign_in(entered).await.is_ok() {
+                        crate::setup::finish(&app, true, warning.as_deref()).await;
+                    } else {
+                        app.restored_backup(RestoreNotice { text: notice, warning });
+                    }
                 }
                 Ok(_) => {
                     running.set(false);
@@ -577,20 +595,29 @@ fn restore_dialog(app: &Rc<App>, path: std::path::PathBuf, no_vault: bool) {
                     restore_error(&input, &problem, "The restore request failed.");
                 }
                 Err(error) => {
-                    running.set(false);
-                    busy.set(false, "");
-                    dialog.set_can_close(true);
-                    restore_error(&input, &problem, &kit::password_problem(&error));
+                    if first && matches!(daemon::status().await, Ok(State::Locked | State::Unlocked { .. })) {
+                        dialog.force_close();
+                        app.show_start(false);
+                        app.toast("A vault already exists. Sign in to use it.");
+                    } else {
+                        running.set(false);
+                        busy.set(false, "");
+                        dialog.set_can_close(true);
+                        restore_error(&input, &problem, &kit::password_problem(&error));
+                    }
                 }
             }
         });
     });
-    let escape_dialog = dialog.clone();
+    let escape_dialog = dialog.downgrade();
     let escape_running = Rc::clone(&is_busy);
     let keys = gtk::EventControllerKey::new();
     keys.connect_key_pressed(move |_, key, _, _| {
-        if key == gtk::gdk::Key::Escape && !escape_running.get() {
-            escape_dialog.force_close();
+        if key == gtk::gdk::Key::Escape
+            && !escape_running.get()
+            && let Some(dialog) = escape_dialog.upgrade()
+        {
+            dialog.force_close();
             glib::Propagation::Stop
         } else {
             glib::Propagation::Proceed
