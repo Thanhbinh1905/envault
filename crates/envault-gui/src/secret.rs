@@ -23,6 +23,7 @@ pub struct Edit {
     /// `None` if only the mode changed, because the stored value can change until the next sign-in.
     value: Option<Secret>,
     mode: Mode,
+    chose_mode: bool,
 }
 
 impl Edit {
@@ -47,8 +48,8 @@ pub struct Dialog {
     /// What the vault holds, once it is known.
     stored: RefCell<Option<Secret>>,
     stored_mode: Mode,
-    /// What the typed name starts with, which the toggles show until the User picks another.
-    default_mode: Cell<Mode>,
+    /// The User clicked a mode, so a new name no longer changes it.
+    chose_mode: Cell<bool>,
     problem: gtk::Label,
     close: gtk::Button,
     save: gtk::Button,
@@ -99,7 +100,7 @@ impl Dialog {
             modes,
             stored: RefCell::default(),
             stored_mode: mode,
-            default_mode: Cell::new(mode),
+            chose_mode: Cell::new(false),
             problem: kit::problem(),
             close: kit::button(if is_new { "Cancel" } else { "Close" }, "ghost"),
             save: kit::button(if is_new { "Add secret" } else { "Save" }, "primary"),
@@ -117,7 +118,10 @@ impl Dialog {
                 if let Some(edit) = edit {
                     entry.set_text(&edit.name);
                     this.set_value(edit.value.as_ref());
-                    this.set_mode(edit.mode);
+                    if edit.chose_mode {
+                        this.set_mode(edit.mode);
+                        this.chose_mode.set(true);
+                    }
                 }
                 entry.grab_focus();
             }
@@ -236,9 +240,8 @@ impl Dialog {
                 field.remove_css_class("err");
                 if let Some(this) = this.upgrade() {
                     kit::show_problem(&this.problem, "");
-                    let default = this.app.new_mode(&this.path());
-                    if this.mode() == this.default_mode.replace(default) {
-                        this.set_mode(default);
+                    if !this.chose_mode.get() {
+                        this.set_mode(this.app.new_mode(&this.path()));
                     }
                     this.update();
                 }
@@ -247,6 +250,12 @@ impl Dialog {
         for (_, button) in &self.modes {
             let changed = update(self);
             button.connect_toggled(move |_| changed());
+            let this = Rc::downgrade(self);
+            button.connect_clicked(move |_| {
+                if let Some(this) = this.upgrade() {
+                    this.chose_mode.set(true);
+                }
+            });
         }
         let this = Rc::downgrade(self);
         self.close.connect_clicked(move |_| {
@@ -361,7 +370,13 @@ impl Dialog {
             Name::New(entry) => entry.text().trim().to_owned(),
         };
         let is_changed = if is_new { self.has_new_value() || !name.is_empty() } else { self.has_new_value() || self.mode() != self.stored_mode };
-        is_changed.then(|| Edit { is_new, name, value: self.has_new_value().then(|| kit::text(&self.value)), mode: self.mode() })
+        is_changed.then(|| Edit {
+            is_new,
+            name,
+            value: self.has_new_value().then(|| kit::text(&self.value)),
+            mode: self.mode(),
+            chose_mode: self.chose_mode.get(),
+        })
     }
 
     fn update(&self) {
@@ -421,8 +436,8 @@ impl Dialog {
         let is_new = matches!(self.name, Name::New(_));
         let value = self.has_new_value().then(|| kit::text(&self.value));
         // An untouched default stays unsent, so the daemon applies the item it holds now.
-        let shown = if is_new { self.default_mode.get() } else { self.stored_mode };
-        let mode = (mode != shown).then_some(mode);
+        let is_chosen = if is_new { self.chose_mode.get() } else { mode != self.stored_mode };
+        let mode = is_chosen.then_some(mode);
         let set = |password: Option<Secret>| Request::Save { name: name.clone(), value: value.clone(), mode, password, new_password: None };
         let reply = if is_new { self.app.store_new(set).await? } else { self.app.send(set).await? };
         match reply {
