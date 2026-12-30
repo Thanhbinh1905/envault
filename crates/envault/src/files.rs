@@ -166,16 +166,16 @@ pub fn replace(path: &Path, bytes: &[u8]) -> io::Result<()> {
         let _ = fs::remove_file(&temporary);
         return Err(error);
     }
-    sync_parent(path);
+    if let Err(error) = sync_parent(path) {
+        eprintln!(
+            "envault: cannot sync the folder of {}: {error}",
+            path.display()
+        );
+    }
     Ok(())
 }
 
-/// Gives the current file a second name without a moment where `path` is missing.
-pub fn keep_copy(path: &Path, copy: &Path) -> io::Result<()> {
-    fs::hard_link(path, copy)
-}
-
-pub fn keep_dated_copy(path: &Path) -> io::Result<PathBuf> {
+pub fn keep_dated_copy(path: &Path, reason: &str) -> io::Result<PathBuf> {
     let stamp = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_err(io::Error::other)?
@@ -198,6 +198,7 @@ pub fn keep_dated_copy(path: &Path) -> io::Result<PathBuf> {
         local.tm_sec
     );
     let name = path.file_name().unwrap_or_default().to_string_lossy();
+    let source = fs::canonicalize(path)?;
     let mut suffix = 0_u64;
     loop {
         let ending = if suffix == 0 {
@@ -205,8 +206,8 @@ pub fn keep_dated_copy(path: &Path) -> io::Result<PathBuf> {
         } else {
             format!("-{suffix}")
         };
-        let copy = path.with_file_name(format!("{name}.before-restore-{date}{ending}.age"));
-        match keep_copy(path, &copy) {
+        let copy = path.with_file_name(format!("{name}.{reason}-{date}{ending}.age"));
+        match fs::hard_link(&source, &copy) {
             Ok(()) => return Ok(copy),
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
                 suffix = suffix.checked_add(1).ok_or(error)?;
@@ -229,15 +230,9 @@ pub(crate) fn remove_if_present(path: &Path) -> io::Result<()> {
     }
 }
 
-/// The rename already happened, so a failure here cannot be reported as "nothing changed".
-fn sync_parent(path: &Path) {
-    let synced = path
-        .parent()
-        .map(|parent| File::open(parent).and_then(|dir| dir.sync_all()));
-    if let Some(Err(error)) = synced {
-        eprintln!(
-            "envault: cannot sync the folder of {}: {error}",
-            path.display()
-        );
+pub fn sync_parent(path: &Path) -> io::Result<()> {
+    if let Some(parent) = path.parent() {
+        File::open(parent)?.sync_all()?;
     }
+    Ok(())
 }

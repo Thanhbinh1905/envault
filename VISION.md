@@ -1,9 +1,9 @@
 # Vision
 
-`envault` exists so that a person and the agents working for them can keep every secret of their machine in one vault, and use them without the values lying in plaintext files or in the agent's view.
+`envault` exists so that a person and the agents working for them can keep every secret of their machine in one place, and use them without the values lying in plaintext files or in the agent's view.
 It serves a person who builds software, with or without a terminal, on the machines they work on, desktop or headless server, Linux first, and it gives a secret to what that person allows.
 It owns exactly one thing: the path from an encrypted vault to an approved use, such as a command or a web login form.
-It also keeps that vault recoverable, with backup, restore and import, and the same on every machine the User connects.
+It also keeps each vault recoverable, with backup, restore and import, and a synced vault the same on every machine connected to it.
 
 ## The human decides
 
@@ -19,7 +19,7 @@ Asking every time is the default, and anything looser is something the User turn
 
 An agent needs three commands: `run`, `list` and `status`.
 A new concept must remove a real step the User hit, or it stays out.
-The vault is one `age` file that `age` itself can open.
+Each vault is one `age` file that `age` itself can open.
 `envault.toml` holds names only, so it is safe to commit.
 There is one way to do each thing.
 
@@ -27,7 +27,7 @@ There is one way to do each thing.
 
 It prevents accidents and does not claim to stop a hostile program running as the same user.
 A filled login can be read by the page and by any program that controls the browser.
-Every connected machine can open the whole vault.
+A machine can open every secret of each vault it is connected to.
 The known limits stand on the first screen of the README.
 Masking output is a guard that may be extended, to the terminal too.
 It reports only what it actually does.
@@ -45,7 +45,7 @@ The core stays small enough for one person to read, held by a line ceiling in CI
 
 It is built for one person first; sharing secrets with teammates is welcome when it needs no hosted service.
 It is not a hosted service.
-The User may keep the encrypted vault on a server they run, which never gets the master password or a readable value.
+The User may keep encrypted vaults on servers they run. Each server holds one vault and never gets the master password or a readable value.
 It is not a proxy or HTTP broker or an MCP server.
 It stores and hands out what the User gave it or asked it to generate, and does not log in to providers to fetch or renew credentials.
 It is Linux first: today it runs on Linux desktops with systemd, macOS support is meant to follow, and Windows is not a goal.

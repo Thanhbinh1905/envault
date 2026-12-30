@@ -5,9 +5,11 @@
 <h1 align="center">envault</h1>
 
 <p align="center">
-  One encrypted vault for every secret, for you and your agents.<br>
+  One place for every secret, for you and your agents.<br>
   You decide when they can use each secret.
 </p>
+
+Your secrets live in a local encrypted vault. [The vision](VISION.md) is to keep that vault and add one synced vault per server you run.
 
 ## Known limits
 
