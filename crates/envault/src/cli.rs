@@ -498,11 +498,10 @@ fn list(all: bool) -> Result<()> {
             Request::List
         }
     })?;
+    let all_blocked = matches!(reply, Reply::AllBlocked);
     let names = match reply {
         Reply::Names(names) => names,
-        Reply::AllBlocked => {
-            return print("Every secret is blocked. `envault list --all` shows the names.\n");
-        }
+        Reply::AllBlocked => Vec::new(),
         _ => return Err(Error::version_mismatch()),
     };
     if let Ok(Reply::SyncStatus(vaults)) = client::request(&Request::SyncStatus { wait: false }) {
@@ -519,6 +518,9 @@ fn list(all: bool) -> Result<()> {
                 );
             }
         }
+    }
+    if all_blocked {
+        return print("Every secret is blocked. `envault list --all` shows the names.\n");
     }
     if names.is_empty() {
         return print("The vault holds no secrets.\n");
