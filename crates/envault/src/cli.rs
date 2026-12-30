@@ -17,11 +17,11 @@ use crate::{
     axi, child, client, daemon, dotenv,
     error::{Error, Result},
     files, install,
-    ipc::{Need, Question, Reply, Request, Secret, State, SyncState},
+    ipc::{Need, Question, Reply, Request, Secret, State, SyncState, printable},
     manifest::{self, Manifest},
     polkit,
     popup::{self, Popup},
-    vault::{self, Approval, Mode, Setting, Settings},
+    vault::{self, Approval, ItemChange, ItemType, Mode, Setting, Settings},
 };
 
 #[derive(Parser)]
@@ -69,9 +69,32 @@ enum Command {
         /// Read the value from standard input
         #[arg(long)]
         stdin: bool,
+        /// Make up a value of 32 letters and digits, without printing it
+        #[arg(long, conflicts_with = "stdin")]
+        generate: bool,
     },
     /// List the secret names and their ask modes
-    List,
+    List {
+        /// Also the blocked names; asks for the master password
+        #[arg(long)]
+        all: bool,
+    },
+    /// List or change logins, SSH keys and notes, each one record for a prefix
+    Item {
+        /// The prefix that holds the fields, such as acme/shop
+        prefix: Option<String>,
+        /// What the prefix is; needed for a new item
+        #[arg(long = "type", value_name = "TYPE", requires = "prefix")]
+        kind: Option<ItemType>,
+        #[arg(long, requires = "prefix")]
+        title: Option<String>,
+        /// A web address of a login; repeatable, and replaces the stored ones
+        #[arg(long = "site", value_name = "URL", requires = "prefix")]
+        sites: Vec<String>,
+        /// Delete the record and keep its secrets
+        #[arg(long, requires = "prefix", conflicts_with_all = ["kind", "title", "sites"])]
+        remove: bool,
+    },
     /// Show the state of the daemon and the vault
     Status,
     /// List server vaults, or connect one using a pairing link or SSH address
@@ -176,8 +199,24 @@ pub fn run(user_umask: FileMode) -> Result<u8> {
         },
         Command::Daemon => daemon::run(),
         Command::Install => install::install(),
-        Command::Set { name, stdin } => set(name, stdin),
-        Command::List => list(),
+        Command::Set {
+            name,
+            stdin,
+            generate,
+        } => set(name, stdin, generate),
+        Command::List { all } => list(all),
+        Command::Item {
+            prefix,
+            kind,
+            title,
+            sites,
+            remove,
+        } => {
+            let sites = (!sites.is_empty())
+                .then(|| sites.into_iter().filter(|site| !site.is_empty()).collect());
+            let change = ItemChange { kind, title, sites };
+            item(prefix, change, remove)
+        }
         Command::Status => status(),
         Command::Sync {
             address,
@@ -391,7 +430,7 @@ fn list_approvals() -> Result<()> {
     print(&text)
 }
 
-fn set(name: String, stdin: bool) -> Result<()> {
+fn set(name: String, stdin: bool, generate: bool) -> Result<()> {
     let mut full = vault::full_name(&name);
     vault::check_name(&full)?;
     if full != name && io::stdin().is_terminal() {
@@ -405,13 +444,15 @@ fn set(name: String, stdin: bool) -> Result<()> {
     let prompt = Prompt {
         available: stdin || io::stdin().is_terminal(),
     };
-    if !prompt.available {
+    if !prompt.available && !generate {
         return Err(Error::general(
             "no terminal to ask for the value. Use --stdin to read it from a pipe.",
         ));
     }
     client::ensure_installed()?;
-    let value = if stdin {
+    let value = if generate {
+        vault::generate()?
+    } else if stdin {
         value_from_stdin()?
     } else {
         prompt.ask(&format!("Value of {name}"))?
@@ -423,9 +464,14 @@ fn set(name: String, stdin: bool) -> Result<()> {
         password: answers.password_to_store(),
         new_password: answers.new_password.clone(),
     })?;
+    let note = if generate {
+        " with a generated value"
+    } else {
+        ""
+    };
     match reply {
-        Reply::Replaced => print(&format!("Replaced {name}.\n")),
-        _ => print(&format!("Stored {name}.\n")),
+        Reply::Replaced => print(&format!("Replaced {name}{note}.\n")),
+        _ => print(&format!("Stored {name}{note}.\n")),
     }
 }
 
@@ -442,9 +488,22 @@ fn value_from_stdin() -> Result<Secret> {
     Ok(Zeroizing::new(text.to_owned()))
 }
 
-fn list() -> Result<()> {
-    let Reply::Names(names) = Prompt::terminal().request(|_| Request::List)? else {
-        return Err(Error::version_mismatch());
+fn list(all: bool) -> Result<()> {
+    let reply = Prompt::terminal().request(|answers| {
+        if all {
+            Request::ListAll {
+                password: answers.password.clone(),
+            }
+        } else {
+            Request::List
+        }
+    })?;
+    let names = match reply {
+        Reply::Names(names) => names,
+        Reply::AllBlocked => {
+            return print("Every secret is blocked. `envault list --all` shows the names.\n");
+        }
+        _ => return Err(Error::version_mismatch()),
     };
     if let Ok(Reply::SyncStatus(vaults)) = client::request(&Request::SyncStatus { wait: false }) {
         for (name, state) in vaults {
@@ -468,6 +527,64 @@ fn list() -> Result<()> {
     let mut text = String::new();
     for (name, mode) in names {
         let _ = writeln!(text, "{name:width$}  {}", mode.name());
+    }
+    print(&text)
+}
+
+fn item(prefix: Option<String>, change: ItemChange, remove: bool) -> Result<()> {
+    let prompt = Prompt::terminal();
+    if let Some(prefix) = &prefix
+        && remove
+    {
+        prompt.request(|answers| Request::RemoveItem {
+            prefix: prefix.clone(),
+            password: answers.password.clone(),
+        })?;
+        return print(&format!(
+            "Removed the item {prefix}. Its secrets and their modes stay.\n"
+        ));
+    }
+    if let Some(prefix) = &prefix
+        && (change.kind.is_some() || change.title.is_some() || change.sites.is_some())
+    {
+        let reply = prompt.request(|answers| Request::SaveItem {
+            prefix: prefix.clone(),
+            change: change.clone(),
+            password: answers.password.clone(),
+        })?;
+        let Reply::ItemSaved { blocked } = reply else {
+            return Err(Error::version_mismatch());
+        };
+        let mut text = format!("Saved the item {prefix}.\n");
+        if !blocked.is_empty() {
+            let _ = writeln!(text, "Now blocked for commands: {}.", blocked.join(", "));
+        }
+        return print(&text);
+    }
+    let reply = prompt.request(|answers| Request::Items {
+        password: answers.password.clone(),
+    })?;
+    let Reply::Items(mut items) = reply else {
+        return Err(Error::version_mismatch());
+    };
+    if let Some(prefix) = &prefix {
+        items.retain(|name, _| name == prefix);
+        if items.is_empty() {
+            return Err(Error::needs_fix(format!("{prefix} is not an item")));
+        }
+    }
+    if items.is_empty() {
+        return print("The vault holds no items.\n");
+    }
+    let mut text = String::new();
+    for (name, item) in items {
+        let _ = writeln!(text, "{name}  {}", item.kind.name());
+        if !item.title.is_empty() {
+            let _ = writeln!(text, "  title: {}", printable(&item.title));
+        }
+        for site in &item.sites {
+            let _ = writeln!(text, "  site: {}", printable(site));
+        }
     }
     print(&text)
 }

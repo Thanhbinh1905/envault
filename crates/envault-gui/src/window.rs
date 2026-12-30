@@ -277,7 +277,7 @@ impl Main {
     /// Reads the vault through the daemon and shows what changed.
     pub async fn load(self: &Rc<Self>) -> Result<()> {
         let app = &self.app;
-        let Reply::Names(secrets) = app.send(|_| Request::List).await? else {
+        let Reply::Names(secrets) = app.send(|password| Request::ListAll { password }).await? else {
             return Err(Error::version_mismatch());
         };
         let Reply::Approvals { held, .. } = app.send(|_| Request::Approvals).await? else {

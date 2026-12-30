@@ -80,6 +80,7 @@ Each secret has a mode that says when `run` needs your approval:
 | `always` (default) | On every run |
 | `once` | On the first run, then not again until the vault locks |
 | `never` | Not at all |
+| `blocked` | No command gets it, and `list` hides it |
 
 To change it, run `envault mode envault-demo/DEMO_KEY once`. In every mode, `run` also needs the master password when the vault is locked, for example after a logout.
 
