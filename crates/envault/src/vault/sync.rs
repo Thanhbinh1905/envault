@@ -724,6 +724,12 @@ impl Sync {
                         ))
                         .into());
                     }
+                    if broker.vault.reserved.contains(first) {
+                        return Err(Error::still_waiting(format!(
+                            "{first}/ is being connected. Try again after it finishes."
+                        ))
+                        .into());
+                    }
                 }
                 broker.vault.change(|local| *local = content)?;
             }
@@ -839,7 +845,21 @@ impl Moved {
     /// An equal secret is there when an earlier move stopped halfway.
     fn add(&self, target: &mut Content) -> Result<Reply> {
         for (_, new, item) in &self.items {
-            if target.items.get(new).is_some_and(|there| there != item) {
+            let there = target.items.get(new);
+            let usable = target
+                .secrets
+                .iter()
+                .find(|(name, entry)| split_name(name).0 == new && entry.mode != Mode::Blocked);
+            if there.is_none()
+                && item.kind.starts_blocked()
+                && let Some((name, _)) = usable
+            {
+                return Err(Error::needs_fix(format!(
+                    "{new} would become a {}, but commands can use {name}. Nothing was moved. Block it first with `envault mode {name} blocked`.",
+                    item.kind.name()
+                )));
+            }
+            if there.is_some_and(|there| there != item) {
                 return Err(Error::needs_fix(format!(
                     "{new} already is another item. Nothing was moved. If it is the older copy, remove it with `envault item {new} --remove`."
                 )));

@@ -55,6 +55,13 @@ impl Page {
         });
     }
 
+    /// Redraws after a slow action, unless another vault's page is open by now.
+    fn refresh(self: &Rc<Self>, name: &str) {
+        if *self.name.borrow() == name {
+            self.show(name);
+        }
+    }
+
     fn render_problem(self: &Rc<Self>, name: &str, problem: &str) {
         let rows = kit::class(kit::column(0, &[]), "setp");
         add_row(&rows, true, &[&kit::wrapped(problem, "errt")], None);
@@ -139,7 +146,7 @@ impl Page {
                     this.app.toast(&kit::sentence(&error.message));
                 }
                 this.app.reload();
-                this.show(&name);
+                this.refresh(&name);
             });
         });
         button
@@ -202,7 +209,7 @@ impl Page {
                     Ok(_) => this.app.toast(&message),
                     Err(error) => this.app.toast(&kit::sentence(&error.message)),
                 }
-                this.show(&name);
+                this.refresh(&name);
             });
         });
         alert.present(Some(&self.app.window));
