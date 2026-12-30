@@ -880,9 +880,6 @@ impl Vault {
                 if let Some(error) = open.closed_server(entry.prefix()) {
                     return Err(error.into());
                 }
-                if let Some(error) = entry.mapping().and_then(|one| open.moved_hint(&one.secret)) {
-                    return Err(error.into());
-                }
                 return Err(Error::needs_fix(format!(
                     "{entry} matches no secret. `envault list` shows the names."
                 ))
