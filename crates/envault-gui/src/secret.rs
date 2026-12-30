@@ -14,7 +14,7 @@ use envault::{
 };
 use gtk::glib;
 
-use crate::{app::App, kit, window};
+use crate::{app::App, kit, moving, window};
 
 /// What the User typed and did not save.
 pub struct Edit {
@@ -23,6 +23,8 @@ pub struct Edit {
     /// `None` if only the mode changed, because the stored value can change until the next sign-in.
     value: Option<Secret>,
     mode: Mode,
+    /// The server vault that a new secret goes to.
+    store: Option<String>,
 }
 
 impl Edit {
@@ -40,6 +42,10 @@ pub struct Dialog {
     app: Rc<App>,
     dialog: adw::Dialog,
     name: Name,
+    /// "Store in" for a new secret: This computer, then the server vaults.
+    store: gtk::DropDown,
+    vaults: Vec<String>,
+    saved_as: gtk::Label,
     value: gtk::PasswordEntry,
     value_label: gtk::Label,
     controls: gtk::Box,
@@ -87,8 +93,13 @@ impl Dialog {
             button.set_group(modes.first().map(|(_, first)| first));
             modes.push((mode, button));
         }
+        let vaults: Vec<_> = app.vaults().into_iter().map(|(name, _)| name).collect();
+        let places: Vec<_> = std::iter::once("This computer").chain(vaults.iter().map(String::as_str)).collect();
         let this = Rc::new(Self {
             app: Rc::clone(app),
+            store: gtk::DropDown::from_strings(&places),
+            vaults,
+            saved_as: kit::wrapped("", "dim caption"),
             dialog: dialog.build(),
             name,
             value: kit::password(),
@@ -115,6 +126,8 @@ impl Dialog {
                     entry.set_text(&edit.name);
                     this.set_value(edit.value.as_ref());
                     this.set_mode(edit.mode);
+                    let at = this.vaults.iter().position(|vault| Some(vault) == edit.store.as_ref());
+                    this.store.set_selected(at.map_or(0, |at| at as u32 + 1));
                 }
                 entry.grab_focus();
             }
@@ -155,13 +168,24 @@ impl Dialog {
             }
             Name::New(entry) => {
                 body.append(&kit::label("Add a secret", "sh"));
-                body.append(&kit::field(&kit::label("Name", "fl"), entry));
+                let name = kit::field(&kit::label("Name", "fl"), entry);
+                name.append(&self.saved_as);
+                body.append(&name);
                 body.append(&kit::field(&self.value_label, &self.value));
+                if !self.vaults.is_empty() {
+                    body.append(&kit::field(&kit::label("Store in", "fl"), &self.store));
+                }
             }
         }
         body.append(&kit::field(&kit::label("When a command uses it", "fl"), &modes));
         if !held.is_empty() {
             body.append(&self.held(held));
+        }
+        if let Name::Stored(path) = &self.name {
+            let state = self.app.vaults().into_iter().find(|(vault, _)| path.split('/').next() == Some(vault));
+            if let Some(note) = state.and_then(|(_, state)| kit::state_note(state)) {
+                body.append(&kit::wrapped(note, "errt"));
+            }
         }
         body.append(&self.problem);
         let foot = kit::row(8, &[]);
@@ -174,6 +198,20 @@ impl Dialog {
                 }
             });
             foot.append(&delete);
+            if !self.vaults.is_empty() {
+                let move_to = kit::button("Move to…", "ghost");
+                let this = Rc::downgrade(self);
+                move_to.connect_clicked(move |_| {
+                    let Some(this) = this.upgrade() else { return };
+                    // A move keeps the stored value, so an unsaved edit has to go first.
+                    if this.edit().is_some() {
+                        return kit::show_problem(&this.problem, "Save or discard your changes before you move this secret.");
+                    }
+                    this.dialog.force_close();
+                    moving::show(&this.app, &this.path());
+                });
+                foot.append(&move_to);
+            }
         }
         foot.append(&kit::spacer());
         foot.append(&self.close);
@@ -226,12 +264,19 @@ impl Dialog {
         };
         let changed = update(self);
         self.value.connect_changed(move |_| changed());
+        let changed = update(self);
+        self.store.connect_selected_notify(move |_| changed());
         if let Name::New(entry) = &self.name {
             let field = entry.clone();
             let this = Rc::downgrade(self);
             entry.connect_changed(move |_| {
                 field.remove_css_class("err");
                 if let Some(this) = this.upgrade() {
+                    // A name that starts with a vault's goes there, so the choice says so.
+                    let first = field.text().trim().split_once('/').map(|(first, _)| first.to_owned());
+                    if let Some(at) = this.vaults.iter().position(|vault| Some(vault) == first.as_ref()) {
+                        this.store.set_selected(at as u32 + 1);
+                    }
                     kit::show_problem(&this.problem, "");
                     this.update();
                 }
@@ -319,8 +364,19 @@ impl Dialog {
     fn path(&self) -> String {
         match &self.name {
             Name::Stored(path) => path.clone(),
-            Name::New(entry) => vault::full_name(entry.text().trim()),
+            Name::New(entry) => {
+                let name = entry.text().trim().to_owned();
+                match self.chosen_vault() {
+                    Some(vault) if !name.starts_with(&format!("{vault}/")) => format!("{vault}/{name}"),
+                    Some(_) => name,
+                    None => vault::full_name(&name),
+                }
+            }
         }
+    }
+
+    fn chosen_vault(&self) -> Option<&String> {
+        self.vaults.get((self.store.selected() as usize).checked_sub(1)?)
     }
 
     fn mode(&self) -> Mode {
@@ -354,7 +410,13 @@ impl Dialog {
             Name::New(entry) => entry.text().trim().to_owned(),
         };
         let is_changed = if is_new { self.has_new_value() || !name.is_empty() } else { self.has_new_value() || self.mode() != self.stored_mode };
-        is_changed.then(|| Edit { is_new, name, value: self.has_new_value().then(|| kit::text(&self.value)), mode: self.mode() })
+        is_changed.then(|| Edit {
+            is_new,
+            name,
+            value: self.has_new_value().then(|| kit::text(&self.value)),
+            mode: self.mode(),
+            store: self.chosen_vault().cloned(),
+        })
     }
 
     fn update(&self) {
@@ -368,7 +430,14 @@ impl Dialog {
                 self.close.set_label(if is_changed { "Discard" } else { "Close" });
                 is_changed
             }
-            Name::New(entry) => !entry.text().trim().is_empty() && self.has_new_value(),
+            Name::New(entry) => {
+                let typed = entry.text();
+                let typed = typed.trim();
+                let path = self.path();
+                self.saved_as.set_label(&format!("Saved as {path}"));
+                self.saved_as.set_visible(!typed.is_empty() && self.chosen_vault().is_some() && path != typed);
+                !typed.is_empty() && self.has_new_value()
+            }
         };
         self.save.set_sensitive(is_ready && !self.is_busy.get());
     }

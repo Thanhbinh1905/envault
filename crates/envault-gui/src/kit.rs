@@ -1,7 +1,13 @@
 //! Small widgets with the look of envault.
 
 use adw::prelude::*;
-use envault::{error, error::Error, files, ipc::Secret, vault::Mode};
+use envault::{
+    error,
+    error::Error,
+    files,
+    ipc::{Secret, SyncState},
+    vault::Mode,
+};
 use gtk::{gdk, glib, pango};
 
 /// The exit code of envault for a wrong password.
@@ -23,6 +29,29 @@ pub fn mode_text(mode: Mode) -> &'static str {
         Mode::Once => "Ask once",
         Mode::Never => "Never ask",
     }
+}
+
+pub fn state_text(state: SyncState) -> &'static str {
+    match state {
+        SyncState::Current => "Up to date",
+        SyncState::Offline => "Offline",
+        SyncState::NewPassword => "Password changed",
+        SyncState::Refused => "Changes refused",
+        SyncState::Removed => "Removed from server",
+    }
+}
+
+/// What the state means for the User, who can change nothing in this vault until it ends.
+pub fn state_note(state: SyncState) -> Option<&'static str> {
+    Some(match state {
+        SyncState::Current => return None,
+        SyncState::Offline => "The server didn’t answer. You can use this computer’s copy, but not change it.",
+        SyncState::NewPassword => "The vault’s password changed. Enter the new one to open it.",
+        SyncState::Refused => {
+            "The server lost history that this computer saw, or the vault is damaged. envault keeps the last good copy and refuses changes. Fix the server, or disconnect."
+        }
+        SyncState::Removed => "The server removed this computer. Connect again with a new link, or disconnect.",
+    })
 }
 
 pub const APPEARANCES: [&str; 3] = ["System", "Light", "Dark"];
@@ -235,7 +264,8 @@ pub fn sentence(text: &str) -> String {
     };
     let text: String = text.chars().filter_map(quoted).collect();
     let end = if text.ends_with('.') { "" } else { "." };
-    let starts_with_name = text.split(' ').next().is_some_and(|word| word.contains('/'));
+    // A secret name, or a vault name before a colon, keeps its case.
+    let starts_with_name = text.split(' ').next().is_some_and(|word| word.contains('/') || word.ends_with(':'));
     if starts_with_name {
         return format!("{text}{end}");
     }

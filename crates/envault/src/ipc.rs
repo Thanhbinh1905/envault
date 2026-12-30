@@ -123,6 +123,37 @@ pub enum Request {
         password: Option<Secret>,
         server_password: Option<Secret>,
     },
+    /// Pairs with a server before its vault password is known.
+    Pair {
+        address: Secret,
+        computer: String,
+        password: Option<Secret>,
+    },
+    /// Servers that this computer paired with and has not connected.
+    Unfinished,
+    Server {
+        name: String,
+    },
+    AddComputer {
+        name: String,
+        password: Option<Secret>,
+    },
+    RemoveComputer {
+        name: String,
+        computer: String,
+        password: Option<Secret>,
+    },
+    Disconnect {
+        name: String,
+        password: Option<Secret>,
+    },
+    Move {
+        /// A secret name, or a prefix whose secrets all move.
+        what: String,
+        /// `None` is the local vault.
+        to: Option<String>,
+        password: Option<Secret>,
+    },
     /// The reply carries the vault file as attachment.
     Backup,
     /// The backup file is the attachment.
@@ -141,6 +172,11 @@ pub enum Reply {
     Replaced,
     SyncStatus(BTreeMap<String, SyncState>),
     Connected(String),
+    Unfinished(Vec<String>),
+    Server(Server),
+    /// A pairing link for one more computer.
+    Link(Secret),
+    Moved(usize),
     Status(State),
     Names(Vec<(String, Mode)>),
     Value(Secret),
@@ -179,6 +215,17 @@ pub enum Reply {
     },
     Need(Need),
     Failed(Error),
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct Server {
+    /// The `https://` address, or the SSH address.
+    pub address: String,
+    pub is_https: bool,
+    /// What this computer is called on an HTTPS server.
+    pub computer: Option<String>,
+    /// `None` if the server did not answer.
+    pub computers: Option<Vec<String>>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]

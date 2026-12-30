@@ -255,7 +255,25 @@ impl Open {
 
     fn missing(&self, name: &str) -> Error {
         self.closed_server(name)
+            .or_else(|| self.moved_hint(name))
             .unwrap_or_else(|| Error::not_found(name))
+    }
+
+    /// Says where a name went, for one that moved between vaults.
+    fn moved_hint(&self, name: &str) -> Option<Error> {
+        let bare = |name: &str| {
+            let (first, rest) = name.split_once('/').unwrap_or(("", name));
+            let is_server = self.content.server_passwords.contains_key(first);
+            let rest = if is_server { rest } else { name };
+            rest.strip_prefix("default/").unwrap_or(rest).to_owned()
+        };
+        let wanted = bare(name);
+        let (found, _) = self
+            .secrets()
+            .find(|(other, _)| *other != name && bare(other) == wanted)?;
+        Some(Error::needs_fix(format!(
+            "{name} is not in the vault. {found} is."
+        )))
     }
 
     fn closed_server(&self, name: &str) -> Option<Error> {
@@ -351,6 +369,13 @@ impl Vault {
             | Request::SyncStatus { .. }
             | Request::Connect { .. }
             | Request::Refresh { .. }
+            | Request::Pair { .. }
+            | Request::Unfinished
+            | Request::Server { .. }
+            | Request::AddComputer { .. }
+            | Request::RemoveComputer { .. }
+            | Request::Disconnect { .. }
+            | Request::Move { .. }
             | Request::Pending
             | Request::Allow { .. }
             | Request::Deny { .. } => Err(Error::version_mismatch().into()),
@@ -712,6 +737,9 @@ impl Vault {
             let found = open.mappings(entry);
             if found.is_empty() {
                 if let Some(error) = open.closed_server(entry.prefix()) {
+                    return Err(error.into());
+                }
+                if let Some(error) = entry.mapping().and_then(|one| open.moved_hint(&one.secret)) {
                     return Err(error.into());
                 }
                 return Err(Error::needs_fix(format!(

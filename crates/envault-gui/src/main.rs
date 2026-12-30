@@ -2,10 +2,13 @@
 //! vault.
 
 mod app;
+mod connect;
 mod daemon;
 mod kit;
+mod moving;
 mod popup;
 mod secret;
+mod server;
 mod settings;
 mod setup;
 mod sign_in;

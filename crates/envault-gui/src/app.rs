@@ -14,7 +14,7 @@ use std::{
 use adw::prelude::*;
 use envault::{
     error::{Error, Result},
-    ipc::{Need, Reply, Request, Secret, State},
+    ipc::{Need, Reply, Request, Secret, State, SyncState},
     mapping::Mapping,
     vault::{Mode, now},
 };
@@ -296,7 +296,8 @@ impl App {
             return Err(error);
         }
         self.toasts.set_child(Some(main.widget()));
-        self.main.replace(Some(main));
+        self.main.replace(Some(Rc::clone(&main)));
+        main.load_checked();
         self.focus();
         if let Some(edit) = self.kept.take() {
             Dialog::resume(self, edit);
@@ -437,6 +438,14 @@ impl App {
                 this.toast(&kit::sentence(&error.message));
             }
         });
+    }
+
+    pub fn password(&self) -> Option<Secret> {
+        self.password.borrow().clone()
+    }
+
+    pub fn vaults(&self) -> Vec<(String, SyncState)> {
+        self.main.borrow().as_ref().map_or_else(Vec::new, |main| main.vaults())
     }
 
     /// The ask mode and the approvals of a secret, as the list shows them.

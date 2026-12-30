@@ -16,6 +16,7 @@ The [README](../README.md) covers the installation and the first run.
 | `unlock`, `lock` | Opens the vaults, or wipes them from memory | `unlock` |
 | `sync [<link or SSH address>]` | Lists the vaults and their states, or connects one server vault | To connect or unlock |
 | `sync --refresh <vault>` | Checks one server vault now | If locked or the server vault password changed |
+| `move <secret or prefix> <vault>`, `move <secret or prefix> --local` | Moves secrets to a server vault, or back to this computer | Yes |
 | `show <name>` | Prints a value | Yes |
 | `remove <name>` | Deletes a secret | Yes |
 | `mode <name>... <never\|once\|always>` | Stores when a command needs your approval to use the secret | Yes |
@@ -98,6 +99,8 @@ The daemon checks each server at unlock, every three minutes while unlocked, and
 | `new password` | This vault closes | `envault sync --refresh <vault>` asks for the new password and saves it after opening the vault |
 | `refused` | Last accepted copy, with a warning | Refused if the history was rewritten or the new file is damaged |
 
+`envault move` renames what it moves: `shop/STRIPE_KEY` moved to `home` becomes `home/shop/STRIPE_KEY`, and `default/` is dropped. Update commands and `envault.toml` files that use the old name; envault tells you the new one. Both server vaults must be `current`. The move is refused if the new name exists with another value or ask mode.
+
 Changes to different secrets can be retried after a concurrent push. If another computer changed the same secret, envault stops and asks you to check that value before retrying.
 
 ## Approval
@@ -115,6 +118,8 @@ The dialogs show the secrets, the folder and the command, in that order. `COOKIE
 ## App
 
 The app lists secrets as a tree. It adds, shows, changes, and deletes them. It also copies names and values, changes ask modes, and updates settings and the master password.
+
+Choose **Connect to my server** on the first screen, or **Connect** in Settings, and paste a pairing link or an SSH address. With a server vault, the tree starts with **This computer** and one entry per vault, **Store in** picks the vault of a new secret, and **Move to…** works like `envault move`. Each server vault has a settings page with its state, its computers (to add or remove them on an HTTPS server) and **Disconnect**, which deletes this computer's copy and keeps the vault on the server.
 
 A click on a secret's name in the list, or Ctrl+C on its row, copies the name, such as `acme/API_TOKEN`. The app clears a copied value after 30 seconds, or when the app quits earlier, only if the clipboard still matches it.
 

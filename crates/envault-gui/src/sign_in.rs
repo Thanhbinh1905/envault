@@ -5,7 +5,7 @@ use std::rc::Rc;
 use adw::prelude::*;
 use gtk::glib;
 
-use crate::{app::App, daemon, kit, secret::Edit, settings, setup};
+use crate::{app::App, connect, daemon, kit, secret::Edit, settings, setup};
 
 const LOGO: i32 = 64;
 
@@ -81,11 +81,15 @@ pub fn no_vault(app: &Rc<App>) -> gtk::Widget {
     let button = kit::button("New vault on this computer", "primary");
     let this = Rc::clone(app);
     button.connect_clicked(move |_| setup::create(&this));
+    let server = kit::button("Connect to my server", "ghost");
+    let this = Rc::clone(app);
+    server.connect_clicked(move |_| connect::show(&this));
     let restore = kit::button("Restore a backup file", "ghost");
     let this = Rc::clone(app);
     restore.connect_clicked(move |_| settings::restore_first_vault(&this));
     let heading = heading("Where is your vault?");
-    screen(&kit::column(16, &[kit::logo(LOGO).upcast_ref(), heading.upcast_ref(), button.upcast_ref(), restore.upcast_ref()]))
+    connect::resume(app);
+    screen(&kit::column(16, &[kit::logo(LOGO).upcast_ref(), heading.upcast_ref(), button.upcast_ref(), server.upcast_ref(), restore.upcast_ref()]))
 }
 
 pub fn unreachable(app: &Rc<App>, problem: &str) -> gtk::Widget {

@@ -8,13 +8,13 @@ use std::{
 
 use super::{
     Content, Entry, FORMAT, Mode, Open, Outcome, Settings, StoredMode, Vault, check_name,
-    check_password, check_prefix, check_value, new_entry, split_name,
+    check_password, check_prefix, check_value, full_name, new_entry, split_name,
 };
 use crate::{
     daemon::Shared,
     error::{Error, REFUSED, Result},
     files,
-    ipc::{Need, Reply, Request, Secret, SyncState},
+    ipc::{Need, Reply, Request, Secret, Server, SyncState},
     sync_git::{Repo, Target},
 };
 
@@ -112,10 +112,33 @@ impl Sync {
                 &address,
                 &computer,
                 password,
-                new_password,
-                server_password,
-                name.as_deref(),
+                Some(Join {
+                    new_password,
+                    server_password,
+                    name,
+                }),
             ),
+            Request::Pair {
+                address,
+                computer,
+                password,
+            } => self.connect(shared, &address, &computer, password, None),
+            Request::Unfinished => self.unfinished(),
+            Request::Server { name } => self.server(shared, &name),
+            Request::AddComputer { name, password } => {
+                self.administer(shared, &name, password, |repo| repo.link().map(Reply::Link))
+            }
+            Request::RemoveComputer {
+                name,
+                computer,
+                password,
+            } => self.administer(shared, &name, password, |repo| {
+                repo.remove_computer(&computer).map(|()| Reply::Done)
+            }),
+            Request::Disconnect { name, password } => self.disconnect(shared, &name, password),
+            Request::Move { what, to, password } => {
+                self.move_secrets(shared, &what, to.as_deref(), password)
+            }
             Request::Refresh {
                 name,
                 password,
@@ -148,16 +171,14 @@ impl Sync {
         String::from_utf8(bytes).map_err(|_| state_error(name, SyncState::Refused))
     }
 
-    #[allow(clippy::too_many_arguments)]
+    /// Without `join` it only pairs, and answers which password comes next.
     fn connect(
         &self,
         shared: &Shared,
         address: &str,
         computer: &str,
         password: Option<Secret>,
-        new_password: Option<Secret>,
-        server_password: Option<Secret>,
-        chosen: Option<&str>,
+        join: Option<Join>,
     ) -> Outcome {
         let target = Target::parse(address)?;
         let id = target.id();
@@ -182,11 +203,13 @@ impl Sync {
                     (Some(vault.session), linked)
                 }
                 Err(Reply::Need(Need::NewPassword)) => {
-                    check_password(
-                        new_password
-                            .as_ref()
-                            .ok_or(Reply::Need(Need::NewPassword))?,
-                    )?;
+                    if let Some(join) = &join {
+                        check_password(
+                            join.new_password
+                                .as_ref()
+                                .ok_or(Reply::Need(Need::NewPassword))?,
+                        )?;
+                    }
                     (None, None)
                 }
                 Err(reply) => return Err(reply),
@@ -202,10 +225,7 @@ impl Sync {
         }
         if let Some(name) = connected {
             if !is_removed {
-                return Err(Error::needs_fix(format!(
-                    "{name} is already connected. Use `envault sync --refresh {name}` to check it."
-                ))
-                .into());
+                return Err(Error::needs_fix(format!("{name}: already connected.")).into());
             }
             drop(_guard);
             self.refresh(shared, &name, None, None, false)?;
@@ -218,18 +238,27 @@ impl Sync {
         if head.is_none() && repo.accepted()?.is_some() {
             return Err(state_error("server vault", SyncState::Refused).into());
         }
-        let server_password = server_password.ok_or(Reply::Need(if head.is_some() {
+        let need = Reply::Need(if head.is_some() {
             Need::ServerPassword
         } else {
             Need::NewServerPassword
-        }))?;
+        });
+        let Some(Join {
+            new_password,
+            server_password,
+            name: chosen,
+        }) = join
+        else {
+            return Err(need);
+        };
+        let server_password = server_password.ok_or(need)?;
         let content = match &head {
             Some(head) => decode(&repo, head, &server_password, None)?,
             None => {
                 check_password(&server_password)?;
                 let name = chosen.ok_or(Reply::Need(Need::VaultName))?;
-                check_vault_name(name)?;
-                empty(Some(name.into()))
+                check_vault_name(&name)?;
+                empty(Some(name))
             }
         };
         let name = content
@@ -434,12 +463,29 @@ impl Sync {
             let view = open.servers.get(name).cloned();
             (vault.session, view)
         };
+        let base = base.and_then(|view| view.content);
+        let secrets: Vec<_> = edit_names(&request).map(str::to_owned).collect();
+        self.commit(shared, name, session, base, &secrets, |content| {
+            apply_edit(content, &request)
+        })
+    }
+
+    /// Applies `change` to the newest server vault, unless another computer changed one of
+    /// `secrets` since `base`.
+    fn commit(
+        &self,
+        shared: &Shared,
+        name: &str,
+        session: u64,
+        base: Option<Arc<Content>>,
+        secrets: &[String],
+        change: impl Fn(&mut Content) -> Result<Reply>,
+    ) -> Outcome {
         let id = self.id(name)?;
         let lock = self.lock(&id);
         let _guard = lock.lock().unwrap_or_else(PoisonError::into_inner);
         let repo = Repo::new(&self.root, &id)?;
         let mut view = self.fetch(shared, name, session, &repo, None)?;
-        let base = base.and_then(|view| view.content);
         for _ in 0..3 {
             if view.state != SyncState::Current {
                 return Err(state_error(name, view.state).into());
@@ -451,13 +497,14 @@ impl Sync {
                 ))
                 .into());
             };
-            if edit_names(&request)
+            if secrets
+                .iter()
                 .any(|secret| base.secrets.get(secret) != original.secrets.get(secret))
             {
                 return Err(Error::still_waiting("another computer changed the same secret. Check its current value before trying again.").into());
             }
             let mut content = (**original).clone();
-            let reply = apply_edit(&mut content, &request)?;
+            let reply = change(&mut content)?;
             if content.secrets == original.secrets {
                 return Ok(reply);
             }
@@ -506,9 +553,272 @@ impl Sync {
         }
         Err(Error::still_waiting("the server vault kept changing. Check it and try again.").into())
     }
+
+    fn unfinished(&self) -> Outcome {
+        let records = self.root.join("names");
+        let linked: Vec<_> = std::fs::read_dir(records)
+            .into_iter()
+            .flatten()
+            .filter_map(|entry| std::fs::read(entry.ok()?.path()).ok())
+            .collect();
+        let repos = std::fs::read_dir(self.root.join("repos"));
+        let addresses = repos
+            .into_iter()
+            .flatten()
+            .filter_map(|entry| entry.ok()?.file_name().into_string().ok())
+            .filter(|id| !linked.iter().any(|linked| linked == id.as_bytes()))
+            .filter_map(|id| Repo::new(&self.root, &id).ok())
+            .filter(Repo::is_paired)
+            .filter_map(|repo| repo.address().ok())
+            .map(|(address, _)| address)
+            .collect();
+        Ok(Reply::Unfinished(addresses))
+    }
+
+    fn repo(&self, name: &str) -> Result<Repo> {
+        Repo::new(&self.root, &self.id(name)?)
+    }
+
+    fn server(&self, shared: &Shared, name: &str) -> Outcome {
+        shared.broker().vault.connected(name)?;
+        let repo = self.repo(name)?;
+        let (address, computer) = repo.address()?;
+        Ok(Reply::Server(Server {
+            is_https: address.starts_with("https://"),
+            address,
+            computers: computer.as_ref().and_then(|_| repo.computers().ok()),
+            computer,
+        }))
+    }
+
+    fn administer(
+        &self,
+        shared: &Shared,
+        name: &str,
+        password: Option<Secret>,
+        act: impl FnOnce(&Repo) -> Result<Reply>,
+    ) -> Outcome {
+        {
+            let mut broker = shared.broker();
+            broker.vault.connected(name)?;
+            broker.vault.authorized(password, Need::Password)?;
+        }
+        Ok(act(&self.repo(name)?)?)
+    }
+
+    /// Removes this computer's copy and access. The server vault stays.
+    fn disconnect(&self, shared: &Shared, name: &str, password: Option<Secret>) -> Outcome {
+        {
+            let mut broker = shared.broker();
+            broker.vault.connected(name)?;
+            broker.vault.authorized(password, Need::Password)?;
+        }
+        // A broken record must not stop the User from removing the vault.
+        if let Ok(id) = self.id(name) {
+            let lock = self.lock(&id);
+            let _guard = lock.lock().unwrap_or_else(PoisonError::into_inner);
+            let repo = Repo::new(&self.root, &id)?;
+            // The last computer stays listed, because only a listed one can make new links.
+            if let Ok((_, Some(computer))) = repo.address()
+                && repo.computers().is_ok_and(|all| all.len() > 1)
+            {
+                let _ = repo.remove_computer(&computer);
+            }
+            repo.delete()?;
+        }
+        files::remove_if_present(&self.record(name)).map_err(Error::from)?;
+        let mut broker = shared.broker();
+        let open = broker.vault.existing()?;
+        open.end_approvals(|secret| under(name, secret));
+        open.servers.remove(name);
+        broker.vault.change(|content| {
+            content.server_passwords.remove(name);
+        })?;
+        Ok(Reply::Done)
+    }
+
+    /// Writes the target first, then removes the source, so that a failure between leaves two
+    /// copies and loses nothing.
+    fn move_secrets(
+        &self,
+        shared: &Shared,
+        what: &str,
+        to: Option<&str>,
+        password: Option<Secret>,
+    ) -> Outcome {
+        let (session, from, from_base, to_base) = {
+            let mut broker = shared.broker();
+            let vault = &mut broker.vault;
+            let open = vault.authorized(password, Need::Password)?;
+            if let Some(to) = to
+                && !open.content.server_passwords.contains_key(to)
+            {
+                return Err(Error::needs_fix(format!("no server vault is named {to}")).into());
+            }
+            let from = what
+                .split('/')
+                .next()
+                .filter(|first| open.content.server_passwords.contains_key(*first));
+            let shown = |name: Option<&str>| open.servers.get(name?)?.content.clone();
+            let (from_base, to_base) = (shown(from), shown(to));
+            (vault.session, from.map(str::to_owned), from_base, to_base)
+        };
+        // Both servers must be reachable before anything changes.
+        for name in [from.as_deref(), to].into_iter().flatten() {
+            let repo = self.repo(name)?;
+            let lock = self.lock(&self.id(name)?);
+            let _guard = lock.lock().unwrap_or_else(PoisonError::into_inner);
+            let view = self.fetch(shared, name, session, &repo, None)?;
+            if view.state != SyncState::Current {
+                return Err(state_error(name, view.state).into());
+            }
+        }
+        let moved = {
+            let mut broker = shared.broker();
+            let open = broker.vault.live(session)?;
+            let source = match &from {
+                Some(name) => open
+                    .servers
+                    .get(name)
+                    .and_then(|view| view.content.as_deref()),
+                None => Some(&open.content),
+            };
+            let source = source.ok_or_else(|| open.missing(what))?;
+            let moved = Moved::new(source, what, from.as_deref(), to)?;
+            if moved.0.is_empty() {
+                return Err(open.missing(what).into());
+            }
+            if from.as_deref() == to {
+                return Err(Error::needs_fix(format!("{what} is already there")).into());
+            }
+            moved
+        };
+        let targets: Vec<_> = moved.0.iter().map(|(_, new, _)| new.clone()).collect();
+        let sources: Vec<_> = moved.0.iter().map(|(old, _, _)| old.clone()).collect();
+        match to {
+            Some(name) => {
+                self.commit(shared, name, session, to_base, &targets, |content| {
+                    moved.add(content)
+                })?;
+            }
+            None => {
+                let mut broker = shared.broker();
+                let mut content = broker.vault.live(session)?.content.clone();
+                moved.add(&mut content)?;
+                for target in &targets {
+                    let first = target.split('/').next().unwrap_or_default();
+                    if content.server_passwords.contains_key(first) {
+                        return Err(Error::needs_fix(format!(
+                            "{first}/ is a server vault, so this computer cannot keep that name"
+                        ))
+                        .into());
+                    }
+                }
+                broker.vault.change(|local| *local = content)?;
+            }
+        }
+        let removed = match &from {
+            Some(name) => self.commit(shared, name, session, from_base, &sources, |content| {
+                moved.remove(content);
+                Ok(Reply::Done)
+            }),
+            None => {
+                let mut broker = shared.broker();
+                let vault = &mut broker.vault;
+                match vault.live(session) {
+                    Ok(_) => vault
+                        .change(|content| moved.remove(content))
+                        .map(|()| Reply::Done),
+                    Err(error) => Err(error),
+                }
+            }
+        };
+        if let Err(reply) = removed {
+            let reason = match reply {
+                Reply::Failed(error) => error.message,
+                _ => "the vault locked".to_owned(),
+            };
+            return Err(Error::still_waiting(format!(
+                "{what} was copied but not removed from where it was: {reason} Move it again to finish."
+            ))
+            .into());
+        }
+        Ok(Reply::Moved(sources.len()))
+    }
+}
+
+struct Join {
+    new_password: Option<Secret>,
+    server_password: Option<Secret>,
+    name: Option<String>,
+}
+
+/// The secrets of one move: old name, new name, entry.
+struct Moved(Vec<(String, String, Entry)>);
+
+impl Moved {
+    fn new(source: &Content, what: &str, from: Option<&str>, to: Option<&str>) -> Result<Self> {
+        let renamed = |old: &str| {
+            // `default/` only stands for no prefix, so it gives way to the vault name.
+            let bare = match from {
+                Some(from) => old.strip_prefix(from).and_then(|old| old.strip_prefix('/')),
+                None => Some(old.strip_prefix("default/").unwrap_or(old)),
+            }
+            .unwrap_or(old);
+            match to {
+                Some(to) => format!("{to}/{bare}"),
+                None => full_name(bare),
+            }
+        };
+        let is_exact = source.secrets.contains_key(what);
+        let prefix = what.trim_end_matches('/');
+        let is_wanted = |name: &str| {
+            if is_exact {
+                name == what
+            } else {
+                under(prefix, name)
+            }
+        };
+        let secrets: Vec<_> = source
+            .secrets
+            .iter()
+            .filter(|(name, _)| is_wanted(name))
+            .map(|(name, entry)| (name.clone(), renamed(name), entry.clone()))
+            .collect();
+        for (_, new, _) in &secrets {
+            check_name(new)?;
+        }
+        Ok(Self(secrets))
+    }
+
+    /// An equal secret is there when an earlier move stopped halfway.
+    fn add(&self, target: &mut Content) -> Result<Reply> {
+        for (_, new, entry) in &self.0 {
+            if target.secrets.get(new).is_some_and(|there| there != entry) {
+                return Err(Error::needs_fix(format!(
+                    "{new} already exists with another value or mode. Nothing was moved."
+                )));
+            }
+            target.secrets.insert(new.clone(), entry.clone());
+        }
+        Ok(Reply::Done)
+    }
+
+    fn remove(&self, source: &mut Content) {
+        for (old, _, _) in &self.0 {
+            source.secrets.remove(old);
+        }
+    }
 }
 
 impl Vault {
+    fn connected(&mut self, name: &str) -> std::result::Result<(), Reply> {
+        if !self.existing()?.content.server_passwords.contains_key(name) {
+            return Err(Error::needs_fix(format!("no server vault is named {name}")).into());
+        }
+        Ok(())
+    }
+
     pub(super) fn load_server_views(&self, content: &Content) -> BTreeMap<String, View> {
         let sync = Sync::new(self.path.with_file_name("sync"));
         content
@@ -705,18 +1015,19 @@ pub(super) fn state_error(name: &str, state: SyncState) -> Error {
         SyncState::Current => "check the vault before retrying",
         SyncState::Offline => "check the connection to the server",
         SyncState::Removed => "use a new pairing link to connect this computer again",
-        SyncState::NewPassword => "use `envault sync --refresh <vault>` to enter its new password",
+        SyncState::NewPassword => {
+            &format!("enter it in the app or with `envault sync --refresh {name}`")
+        }
         SyncState::Refused => "check the server's history and vault file before retrying",
     };
-    Error::needs_fix(format!("{name}: {}. {action}.", state.name()))
+    Error::needs_fix(format!("{name}: {}; {action}.", state.name()))
 }
 
 pub(super) fn check_vault_name(name: &str) -> Result<()> {
-    check_prefix(name)?;
-    if name.contains('/') || matches!(name, "default" | "." | "..") {
-        return Err(Error::needs_fix(
-            "use a one-part server vault name other than `default`, `.` or `..`",
-        ));
+    if check_prefix(name).is_err() || name.contains('/') || matches!(name, "default" | "." | "..") {
+        return Err(Error::needs_fix(format!(
+            "{name:?} is not a vault name. Use one word other than default, such as home."
+        )));
     }
     Ok(())
 }

@@ -11,6 +11,8 @@ use gtk::glib;
 
 use crate::{app::App, daemon, kit, secret::Dialog, settings};
 
+pub const READY: &str = "Your vault is ready on this computer.";
+
 pub fn create(app: &Rc<App>) {
     let dialog = adw::Dialog::builder().title("Create a vault").build();
     let heading = kit::label("Create a vault", "sh");
@@ -69,7 +71,7 @@ pub fn create(app: &Rc<App>) {
                 Ok(()) => {
                     sheet.force_close();
                     if app.sign_in(chosen).await.is_ok() {
-                        finish(&app, false, None).await;
+                        finish(&app, READY, None).await;
                     } else {
                         app.show_start(false);
                         app.toast("Your vault was created. Sign in to open it.");
@@ -118,14 +120,14 @@ impl OptionKind {
     }
 }
 
-pub async fn finish(app: &Rc<App>, restored: bool, warning: Option<&str>) {
+pub async fn finish(app: &Rc<App>, ready: &str, warning: Option<&str>) {
     let agents = daemon::blocking(Agent::detected).await.unwrap_or_default();
     if !app.is_signed_in() {
         return;
     }
     let dialog = adw::Dialog::builder().title("Finish setup").build();
     let heading = kit::label("Finish setup", "sh");
-    let status = kit::wrapped(if restored { "Your backup is restored." } else { "Your vault is ready on this computer." }, "dim");
+    let status = kit::wrapped(ready, "dim");
     let form = kit::column(16, &[heading.upcast_ref(), status.upcast_ref()]);
     if let Some(warning) = warning {
         form.append(&kit::wrapped(warning, "errt"));
@@ -342,7 +344,7 @@ fn import_file(app: &Rc<App>, path: PathBuf, onboarding: bool) {
     prefix.grab_focus();
 }
 
-fn close_on_click(button: &gtk::Button, dialog: &adw::Dialog) {
+pub fn close_on_click(button: &gtk::Button, dialog: &adw::Dialog) {
     let dialog = dialog.downgrade();
     button.connect_clicked(move |_| {
         if let Some(dialog) = dialog.upgrade() {
@@ -351,7 +353,7 @@ fn close_on_click(button: &gtk::Button, dialog: &adw::Dialog) {
     });
 }
 
-fn busy_form(dialog: &adw::Dialog, form: &gtk::Box) -> kit::Busy {
+pub fn busy_form(dialog: &adw::Dialog, form: &gtk::Box) -> kit::Busy {
     let busy = kit::Busy::new();
     busy.controls(form);
     kit::fill_dialog(dialog, &kit::column(12, &[busy.widget.upcast_ref(), form.upcast_ref()]));

@@ -1,11 +1,11 @@
 //! The main view: the sidebar, the list of secrets and the settings.
 
-use std::{cell::RefCell, rc::Rc};
+use std::{cell::RefCell, collections::BTreeSet, rc::Rc};
 
 use adw::prelude::*;
 use envault::{
     error::{Error, Result},
-    ipc::{Reply, Request, Secret},
+    ipc::{Reply, Request, Secret, SyncState},
     mapping::Mapping,
     vault::Mode,
 };
@@ -13,8 +13,9 @@ use gtk::{gio, glib, pango};
 
 use crate::{
     app::App,
-    kit,
+    connect, kit, moving,
     secret::Dialog,
+    server,
     settings::Page as SettingsPage,
     setup,
     tree::{self, Kind, Node},
@@ -36,6 +37,12 @@ pub struct Main {
     settings_indicator: gtk::Label,
     secrets: RefCell<Vec<(String, Mode)>>,
     held: RefCell<Vec<Mapping>>,
+    vaults: RefCell<Vec<(String, SyncState)>>,
+    /// The vaults that already asked for their new password.
+    asked: RefCell<BTreeSet<String>>,
+    server: Rc<server::Page>,
+    tabs: gtk::ListBox,
+    title: gtk::Label,
     rows: RefCell<Option<gtk::TreeListModel>>,
 }
 
@@ -74,6 +81,12 @@ impl Main {
             },
             secrets: RefCell::default(),
             held: RefCell::default(),
+            vaults: RefCell::default(),
+            asked: RefCell::default(),
+            server: server::Page::new(app),
+            // GTK can change the focused row when the sidebar reappears after a resize.
+            tabs: gtk::ListBox::builder().selection_mode(gtk::SelectionMode::None).margin_top(6).build(),
+            title: kit::label("Secrets", "ttl"),
             rows: RefCell::default(),
         });
         main.build();
@@ -114,11 +127,12 @@ impl Main {
         self.pages.add_named(&self.results, Some("Secrets"));
         self.pages.add_named(self.settings.widget(), Some("Settings"));
 
-        let title = kit::label("Secrets", "ttl");
+        self.pages.add_named(self.server.widget(), Some("Server"));
+        let title = self.title.clone();
         let content = adw::ToolbarView::builder().content(&self.pages).build();
         content.add_top_bar(&self.header(&title));
         self.split.set_content(Some(&content));
-        let sidebar = self.sidebar(&title);
+        let sidebar = self.sidebar();
         self.settings.controls.bind_property("sensitive", &sidebar, "sensitive").sync_create().build();
         self.split.set_sidebar(Some(&sidebar));
 
@@ -197,6 +211,17 @@ impl Main {
 
         let header = adw::HeaderBar::builder().show_title(false).show_start_title_buttons(false).build();
         header.pack_start(&toggle_wrap);
+        // A server's page opens from its row in the tree, so it needs the way back.
+        let back = kit::class(kit::icon_button("go-previous", "Back to Secrets"), "header-action");
+        let main = Rc::downgrade(self);
+        back.connect_clicked(move |_| {
+            if let Some(main) = main.upgrade() {
+                main.go("Secrets", "Secrets");
+            }
+        });
+        let pages = &self.pages;
+        pages.bind_property("visible-child-name", &back, "visible").transform_to(|_, page: &str| Some(page == "Server")).sync_create().build();
+        header.pack_start(&back);
         header.pack_start(title);
         header.pack_start(&self.search);
         header.pack_end(&lock);
@@ -224,44 +249,17 @@ impl Main {
         header
     }
 
-    fn sidebar(self: &Rc<Self>, title: &gtk::Label) -> adw::ToolbarView {
-        // GTK can change the focused row when the sidebar reappears after a resize.
-        let tabs = gtk::ListBox::builder().selection_mode(gtk::SelectionMode::None).margin_top(6).build();
-        for (icon, name) in [("dialog-password", "Secrets"), ("emblem-system", "Settings")] {
-            let image = gtk::Image::from_icon_name(&format!("{icon}-symbolic"));
-            let label = kit::label(name, "");
-            label.set_hexpand(true);
-            let tab = if name == "Settings" {
-                kit::row(11, &[image.upcast_ref(), label.upcast_ref(), self.settings_indicator.upcast_ref()])
-            } else {
-                kit::row(11, &[image.upcast_ref(), label.upcast_ref()])
-            };
-            let row = gtk::ListBoxRow::builder().child(&tab).build();
-            row.update_state(&[gtk::accessible::State::Selected(Some(name == "Secrets"))]);
-            if name == "Secrets" {
-                row.add_css_class("current");
-            }
-            tabs.append(&row);
-        }
-        let (main, title) = (Rc::downgrade(self), title.clone());
-        tabs.connect_row_activated(move |tabs, row| {
+    fn sidebar(self: &Rc<Self>) -> adw::ToolbarView {
+        let tabs = self.tabs.clone();
+        self.show_tabs();
+        let main = Rc::downgrade(self);
+        tabs.connect_row_activated(move |_, row| {
             let Some(main) = main.upgrade() else { return };
-            for index in 0..2 {
-                if let Some(tab) = tabs.row_at_index(index) {
-                    let current = index == row.index();
-                    if current {
-                        tab.add_css_class("current");
-                    } else {
-                        tab.remove_css_class("current");
-                    }
-                    tab.update_state(&[gtk::accessible::State::Selected(Some(current))]);
-                }
-            }
-            let page = ["Secrets", "Settings"][row.index().clamp(0, 1) as usize];
-            main.pages.set_visible_child_name(page);
-            title.set_label(page);
-            if main.split.is_collapsed() {
-                main.split.set_show_sidebar(false);
+            let name = row.widget_name();
+            match row.index() {
+                0 => main.go("Secrets", "Secrets"),
+                1 => main.go("Settings", "Settings"),
+                _ => main.show_server(&name),
             }
         });
 
@@ -269,9 +267,71 @@ impl Main {
         brand.set_margin_start(12);
         let header = adw::HeaderBar::builder().show_title(false).show_start_title_buttons(false).show_end_title_buttons(false).build();
         header.pack_start(&brand);
-        let sidebar = adw::ToolbarView::builder().content(&tabs).build();
+        let scroller = gtk::ScrolledWindow::builder().hscrollbar_policy(gtk::PolicyType::Never).child(&tabs).build();
+        let sidebar = adw::ToolbarView::builder().content(&scroller).build();
         sidebar.add_top_bar(&header);
         kit::class(sidebar, "side")
+    }
+
+    /// Secrets, Settings, then one page for each server vault.
+    fn show_tabs(&self) {
+        let names: Vec<_> = self.vaults.borrow().iter().map(|(name, _)| name.clone()).collect();
+        while let Some(row) = self.tabs.row_at_index(0) {
+            self.tabs.remove(&row);
+        }
+        let fixed = [("dialog-password", "Secrets"), ("emblem-system", "Settings")];
+        let servers = names.iter().map(|name| ("network-server", name.as_str()));
+        for (icon, name) in fixed.into_iter().chain(servers) {
+            let image = gtk::Image::from_icon_name(&format!("{icon}-symbolic"));
+            let label = kit::label(name, "");
+            label.set_hexpand(true);
+            label.set_ellipsize(pango::EllipsizeMode::End);
+            let tab = kit::row(11, &[image.upcast_ref(), label.upcast_ref()]);
+            if name == "Settings" && self.settings_indicator.parent().is_none() {
+                tab.append(&self.settings_indicator);
+            }
+            let row = gtk::ListBoxRow::builder().child(&tab).name(name).build();
+            self.tabs.append(&row);
+        }
+        self.mark_tab();
+    }
+
+    fn mark_tab(&self) {
+        let page = self.pages.visible_child_name();
+        let server = self.server.name();
+        let mut index = 0;
+        while let Some(row) = self.tabs.row_at_index(index) {
+            let current = match page.as_deref() {
+                Some("Server") => index > 1 && row.widget_name() == server,
+                Some("Settings") => index == 1,
+                _ => index == 0,
+            };
+            if current {
+                row.add_css_class("current");
+            } else {
+                row.remove_css_class("current");
+            }
+            row.update_state(&[gtk::accessible::State::Selected(Some(current))]);
+            index += 1;
+        }
+    }
+
+    fn go(&self, page: &str, title: &str) {
+        self.pages.set_visible_child_name(page);
+        self.title.set_label(title);
+        self.mark_tab();
+        if self.split.is_collapsed() {
+            self.split.set_show_sidebar(false);
+        }
+    }
+
+    pub fn show_server(&self, name: &str) {
+        self.server.show(name);
+        self.go("Server", name);
+    }
+
+    pub fn vaults(&self) -> Vec<(String, SyncState)> {
+        self.vaults.borrow().clone()
     }
 
     /// Reads the vault through the daemon and shows what changed.
@@ -283,16 +343,53 @@ impl Main {
         let Reply::Approvals { held, .. } = app.send(|_| Request::Approvals).await? else {
             return Err(Error::version_mismatch());
         };
+        let Reply::SyncStatus(vaults) = app.send(|_| Request::SyncStatus { wait: false }).await? else {
+            return Err(Error::version_mismatch());
+        };
+        let vaults: Vec<_> = vaults.into_iter().collect();
         self.settings.load().await?;
         self.settings_indicator.set_visible(!secrets.is_empty() && self.settings.backup_is_stale());
-        let is_same = *self.secrets.borrow() == secrets && *self.held.borrow() == held;
+        let has_same_vaults = *self.vaults.borrow() == vaults;
+        let is_same = has_same_vaults && *self.secrets.borrow() == secrets && *self.held.borrow() == held;
         if is_same && self.rows.borrow().is_some() {
             return Ok(());
         }
         self.secrets.replace(secrets);
         self.held.replace(held);
+        self.vaults.replace(vaults);
+        if !has_same_vaults {
+            self.show_vaults();
+        }
         self.fill(true);
         Ok(())
+    }
+
+    fn show_vaults(self: &Rc<Self>) {
+        let vaults = self.vaults();
+        self.show_tabs();
+        if self.pages.visible_child_name().as_deref() == Some("Server") {
+            let name = self.server.name();
+            if vaults.iter().any(|(vault, _)| *vault == name) {
+                self.server.show(&name);
+            } else {
+                self.go("Secrets", "Secrets");
+            }
+        }
+        for (name, state) in vaults {
+            if state == SyncState::NewPassword && self.asked.borrow_mut().insert(name.clone()) {
+                connect::new_password(&self.app, &name);
+            }
+        }
+    }
+
+    /// The daemon checks each server after an unlock, which can take a few seconds.
+    pub fn load_checked(self: &Rc<Self>) {
+        let app = Rc::clone(&self.app);
+        glib::spawn_future_local(async move {
+            if app.send(|_| Request::SyncStatus { wait: true }).await.is_ok() {
+                app.reload();
+            }
+        });
     }
 
     pub fn secret_count(&self) -> usize {
@@ -316,7 +413,7 @@ impl Main {
         let wanted = wanted.trim();
         let nodes = if wanted.is_empty() {
             self.list.remove_css_class("flat");
-            tree::build(&self.secrets.borrow())
+            tree::vaults(&self.secrets.borrow(), &self.vaults.borrow())
         } else {
             self.list.add_css_class("flat");
             tree::find(&self.secrets.borrow(), wanted)
@@ -333,10 +430,7 @@ impl Main {
 
         let place = self.scroller.vadjustment();
         let top = place.value();
-        let rows = gtk::TreeListModel::new(store(&nodes), false, false, |item| match &node_of(item)?.kind {
-            Kind::Prefix { nodes, .. } => Some(store(nodes).upcast()),
-            Kind::Secret(_) => None,
-        });
+        let rows = gtk::TreeListModel::new(store(&nodes), false, false, |item| Some(store(node_of(item)?.children()?).upcast()));
         let mut position = 0;
         while let Some(row) = rows.row(position) {
             self.open_row(&row);
@@ -377,9 +471,9 @@ impl Main {
         let is_open = self.app.closed.borrow().is_empty();
         self.app.closed.borrow_mut().clear();
         if is_open {
-            let mut open = tree::build(&self.secrets.borrow());
+            let mut open = tree::vaults(&self.secrets.borrow(), &self.vaults.borrow());
             while let Some(node) = open.pop() {
-                if let Kind::Prefix { nodes, .. } = &node.kind {
+                if let Some(nodes) = node.children() {
                     self.app.closed.borrow_mut().insert(node.path.clone());
                     open.extend(nodes.iter().cloned());
                 }
@@ -393,7 +487,7 @@ impl Main {
         let (text, icon) = if is_open { ("Collapse all", "pan-up-symbolic") } else { ("Expand all", "pan-down-symbolic") };
         self.fold.set_icon_name(icon);
         kit::set_name(&self.fold, text);
-        let is_tree = self.search.text().trim().is_empty() && !self.secrets.borrow().is_empty();
+        let is_tree = self.search.text().trim().is_empty() && !(self.secrets.borrow().is_empty() && self.vaults.borrow().is_empty());
         let is_list = self.pages.visible_child_name().as_deref() == Some("Secrets");
         self.fold.set_visible(is_tree && is_list);
     }
@@ -437,8 +531,25 @@ impl Main {
         // GTK's TreeExpander passes Tab to its child only when focus enters.
         let line = kit::row(6, &[expander.upcast_ref()]);
         match &node.kind {
+            Kind::Vault { state, count, .. } => {
+                expander.set_child(Some(&kit::row(9, &[kit::label(&node.name, "pfx").upcast_ref(), kit::label(&count.to_string(), "n").upcast_ref()])));
+                expander.set_hexpand(true);
+                line.add_css_class("vault");
+                if let Some(state) = state {
+                    self.vault_controls(&line, &node.name, *state);
+                }
+            }
             Kind::Prefix { count, .. } => {
-                expander.set_child(Some(&kit::row(9, &[kit::label(&node.name, "pfx").upcast_ref(), kit::label(&count.to_string(), "n").upcast_ref()])))
+                expander.set_child(Some(&kit::row(9, &[kit::label(&node.name, "pfx").upcast_ref(), kit::label(&count.to_string(), "n").upcast_ref()])));
+                if !self.vaults.borrow().is_empty() {
+                    expander.set_hexpand(true);
+                    let button = kit::button("Move to…", "link");
+                    kit::set_name(&button, &format!("Move every secret of {} to another vault", node.path));
+                    button.set_focus_on_click(false);
+                    let (app, path) = (Rc::clone(&self.app), node.path.clone());
+                    button.connect_clicked(move |_| moving::show(&app, &path));
+                    line.append(&button);
+                }
             }
             Kind::Secret(mode) => {
                 expander.set_hexpand(true);
@@ -473,8 +584,32 @@ impl Main {
                 line.append(&ui.object::<gtk::Box>("actions").expect("copy actions"));
             }
         }
-        line.set_tooltip_text(Some(&node.path));
+        if !node.path.is_empty() {
+            line.set_tooltip_text(Some(&node.path));
+        }
         line
+    }
+
+    fn vault_controls(self: &Rc<Self>, line: &gtk::Box, name: &str, state: SyncState) {
+        if state != SyncState::Current {
+            let text = kit::label(kit::state_text(state), "errt");
+            text.set_tooltip_text(kit::state_note(state));
+            line.append(&text);
+        }
+        if state == SyncState::NewPassword {
+            let enter = kit::button("Enter password", "link");
+            let (app, name) = (Rc::clone(&self.app), name.to_owned());
+            enter.connect_clicked(move |_| connect::new_password(&app, &name));
+            line.append(&enter);
+        }
+        let settings = kit::icon_button("emblem-system", &format!("Settings of {name}"));
+        let (main, name) = (Rc::downgrade(self), name.to_owned());
+        settings.connect_clicked(move |_| {
+            if let Some(main) = main.upgrade() {
+                main.show_server(&name);
+            }
+        });
+        line.append(&settings);
     }
 
     fn copy(&self, path: String) {
