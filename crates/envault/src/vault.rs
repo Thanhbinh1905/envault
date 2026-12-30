@@ -20,7 +20,7 @@ use crate::{
     seal,
 };
 
-const FORMAT: u32 = 1;
+const FORMAT: u32 = 2;
 pub const DEFAULT_PREFIX: &str = "default";
 const MAX_VALUE_BYTES: usize = 1024 * 1024;
 const MAX_AUTO_LOCK_MINUTES: u32 = 7 * 24 * 60;
@@ -113,7 +113,43 @@ impl Setting {
 #[serde(deny_unknown_fields)]
 struct Entry {
     value: Secret,
-    mode: Mode,
+    mode: StoredMode,
+    #[serde(default)]
+    reprompt: bool,
+}
+
+impl Entry {
+    fn run_mode(&self, name: &str) -> Result<Mode> {
+        match self.mode {
+            StoredMode::Ask(mode) => Ok(mode),
+            StoredMode::Blocked => Err(Error::needs_fix(format!("{name} is blocked"))),
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum StoredMode {
+    Blocked,
+    #[serde(untagged)]
+    Ask(Mode),
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Item {
+    #[serde(rename = "type")]
+    kind: ItemType,
+    title: String,
+    sites: Vec<String>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+enum ItemType {
+    Login,
+    SshKey,
+    Note,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -122,6 +158,12 @@ struct Content {
     format: u32,
     settings: Settings,
     secrets: BTreeMap<String, Entry>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    name: Option<String>,
+    #[serde(default)]
+    items: BTreeMap<String, Item>,
+    #[serde(default)]
+    server_passwords: BTreeMap<String, Secret>,
 }
 
 #[derive(Deserialize)]
@@ -138,11 +180,14 @@ impl Content {
                 "this vault was made by a newer envault. Update envault to open it.",
             ));
         }
-        let content: Self = serde_json::from_slice(&plain).map_err(|_| seal::damaged())?;
-        if content.format != FORMAT {
+        if !(1..=FORMAT).contains(&header.format) {
             return Err(seal::damaged());
         }
-        Ok(content)
+        serde_json::from_slice(&plain).map_err(|_| seal::damaged())
+    }
+
+    fn seal(&self, password: &Secret) -> Result<Vec<u8>> {
+        seal::seal(&to_json(self)?, password)
     }
 
     fn mappings(&self, wanted: &Wanted) -> Vec<Mapping> {
@@ -288,7 +333,10 @@ impl Vault {
         Ok(Reply::Names(
             secrets
                 .iter()
-                .map(|(name, entry)| (name.clone(), entry.mode))
+                .filter_map(|(name, entry)| match entry.mode {
+                    StoredMode::Ask(mode) => Some((name.clone(), mode)),
+                    StoredMode::Blocked => None,
+                })
                 .collect(),
         ))
     }
@@ -314,10 +362,16 @@ impl Vault {
             return Ok(Reply::Unchanged);
         }
         let password = password.ok_or(Reply::Need(Need::Unlock))?;
-        let content = Content::unseal(&sealed, &password).map_err(|error| Error {
+        let mut content = Content::unseal(&sealed, &password).map_err(|error| Error {
             message: format!("cannot open {}: {}", self.path.display(), error.message),
             ..error
         })?;
+        let sealed = if content.format == 1 {
+            content.format = FORMAT;
+            self.convert(&sealed, &content, &password)?
+        } else {
+            sealed
+        };
         self.open = Some(Open {
             password,
             content,
@@ -375,7 +429,7 @@ impl Vault {
                 }
             };
             if let Some(mode) = mode {
-                entry.mode = mode;
+                entry.mode = StoredMode::Ask(mode);
             }
         })?;
         Ok(if exists { Reply::Replaced } else { Reply::Done })
@@ -461,12 +515,15 @@ impl Vault {
         let content = Content {
             format: FORMAT,
             settings: Settings::default(),
+            name: None,
+            items: BTreeMap::new(),
+            server_passwords: BTreeMap::new(),
             secrets: secrets
                 .into_iter()
                 .map(|(name, value)| {
                     let mut entry = new_entry(value);
                     if let Some(mode) = mode {
-                        entry.mode = mode;
+                        entry.mode = StoredMode::Ask(mode);
                     }
                     (name, entry)
                 })
@@ -511,7 +568,7 @@ impl Vault {
         self.change(|content| {
             for name in names {
                 if let Some(entry) = content.secrets.get_mut(name) {
-                    entry.mode = mode;
+                    entry.mode = StoredMode::Ask(mode);
                 }
             }
         })?;
@@ -551,7 +608,10 @@ impl Vault {
         for mapping in &mappings {
             let name = &mapping.secret;
             let entry = open.content.secrets.get(name);
-            let approved = match entry.ok_or_else(|| Error::not_found(name))?.mode {
+            let approved = match entry
+                .ok_or_else(|| Error::not_found(name))?
+                .run_mode(name)?
+            {
                 Mode::Never => true,
                 Mode::Once => open.approvals.held.contains(mapping),
                 Mode::Always => false,
@@ -596,6 +656,7 @@ impl Vault {
         for Mapping { secret, variable } in mappings {
             let entry = secrets.get(&secret);
             let entry = entry.ok_or_else(|| Error::not_found(&secret))?;
+            entry.run_mode(&secret)?;
             values.push((variable, entry.value.clone()));
         }
         Ok(Reply::Values(values))
@@ -607,7 +668,7 @@ impl Vault {
         let secrets = &open.content.secrets;
         let once = |mapping: &&Mapping| {
             let entry = secrets.get(&mapping.secret);
-            entry.is_some_and(|entry| entry.mode == Mode::Once)
+            entry.is_some_and(|entry| entry.mode == StoredMode::Ask(Mode::Once))
         };
         open.approvals
             .held
@@ -695,13 +756,15 @@ impl Vault {
         }
         self.create_folder()?;
         let recovery = if kept_old {
-            Some(files::keep_dated_copy(&self.path).map_err(|error| {
-                Error::file(
-                    "keep the previous vault as",
-                    &files::sibling(&self.path, ".before-restore-<date>.age"),
-                    error,
-                )
-            })?)
+            Some(
+                files::keep_dated_copy(&self.path, "before-restore").map_err(|error| {
+                    Error::file(
+                        "keep the previous vault as",
+                        &files::sibling(&self.path, ".before-restore-<date>.age"),
+                        error,
+                    )
+                })?,
+            )
         } else {
             None
         };
@@ -801,11 +864,32 @@ impl Vault {
         Ok(())
     }
 
+    fn convert(&self, original: &[u8], content: &Content, password: &Secret) -> Result<Vec<u8>> {
+        let sealed = content.seal(password)?;
+        let copy = files::keep_dated_copy(&self.path, "before-format-2").map_err(|error| {
+            Error::file(
+                "keep the format 1 vault as",
+                &files::sibling(&self.path, ".before-format-2-<date>.age"),
+                error,
+            )
+        })?;
+        if files::read_optional(&copy)?.as_deref() != Some(original) || self.sealed()? != original {
+            return Err(changed_on_disk());
+        }
+        files::sync_parent(&copy)
+            .map_err(|error| Error::file("sync the folder of", &copy, error))?;
+        self.replace(&sealed)?;
+        Ok(sealed)
+    }
+
+    fn replace(&self, sealed: &[u8]) -> Result<()> {
+        files::replace(&self.path, sealed).map_err(|error| Error::file("write", &self.path, error))
+    }
+
     fn write(&mut self, content: Content, password: Secret) -> Result<()> {
-        let sealed = seal::seal(&to_json(&content)?, &password)?;
+        let sealed = content.seal(&password)?;
         self.create_folder()?;
-        files::replace(&self.path, &sealed)
-            .map_err(|error| Error::file("write", &self.path, error))?;
+        self.replace(&sealed)?;
         let approvals = self.open.take().map(|mut open| {
             let old = &open.content;
             let is_changed = |name: &str| old.secrets.get(name) != content.secrets.get(name);
@@ -931,7 +1015,8 @@ pub fn check_password(password: &str) -> Result<()> {
 fn new_entry(value: Secret) -> Entry {
     Entry {
         value,
-        mode: Mode::Always,
+        mode: StoredMode::Ask(Mode::Always),
+        reprompt: false,
     }
 }
 

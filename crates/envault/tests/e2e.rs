@@ -247,7 +247,7 @@ fn a_vault_from_a_newer_format_is_not_reported_as_damaged() {
 
     fs::write(
         lab.vault(),
-        seal(br#"{"format":2,"settings":{},"secrets":{},"items":{}}"#),
+        seal(br#"{"format":3,"settings":{},"secrets":{},"items":{}}"#),
     )
     .unwrap();
     let (code, screen) = lab.typed("unlock", &["pass"]);
