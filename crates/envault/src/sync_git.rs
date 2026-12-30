@@ -547,7 +547,9 @@ fn pair(url: &str, computer: &str, code: &str) -> Result<Credentials> {
         b"409" => Err(Error::needs_fix(
             "that computer name is already in use on this server",
         )),
-        _ => Err(Error::unreachable("could not pair with the HTTPS server")),
+        _ => Err(Error::unreachable(format!(
+            "could not pair with {url}. Check the address and your connection."
+        ))),
     }
 }
 

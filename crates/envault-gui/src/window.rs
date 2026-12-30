@@ -36,6 +36,10 @@ pub struct Main {
     scroller: gtk::ScrolledWindow,
     /// The list, or the note that nothing matches.
     results: gtk::Stack,
+    /// Shown while no vault holds a secret, below the vault rows.
+    empty: gtk::Box,
+    no_secrets: gtk::Label,
+    add_first: gtk::Button,
     nothing: gtk::Label,
     settings: Rc<SettingsPage>,
     settings_indicator: gtk::Label,
@@ -76,6 +80,9 @@ impl Main {
             list,
             scroller,
             results: gtk::Stack::new(),
+            empty: kit::column(8, &[]),
+            no_secrets: kit::label("", "dim"),
+            add_first: kit::button("Add a secret", "ghost"),
             nothing: kit::label("", "dim"),
             settings: SettingsPage::new(app),
             settings_indicator: {
@@ -117,18 +124,22 @@ impl Main {
         let search = self.search.clone();
         clear.connect_clicked(move |_| search.set_text(""));
         self.nothing.set_xalign(0.5);
-        let no_secrets = kit::label("The vault holds no secrets", "dim");
-        no_secrets.set_xalign(0.5);
+        self.no_secrets.set_xalign(0.5);
+        self.add_first.set_halign(gtk::Align::Center);
+        let app = Rc::clone(&self.app);
+        self.add_first.connect_clicked(move |_| Dialog::add(&app));
         let nothing = kit::column(4, &[self.nothing.upcast_ref(), clear.upcast_ref()]);
         nothing.set_valign(gtk::Align::Center);
         let (import, hint) = setup::import_action(&self.app, None);
         import.set_halign(gtk::Align::Center);
         hint.set_justify(gtk::Justification::Center);
-        let empty = kit::column(8, &[no_secrets.upcast_ref(), import.upcast_ref(), hint.upcast_ref()]);
-        empty.set_halign(gtk::Align::Center);
-        empty.set_valign(gtk::Align::Center);
-        self.results.add_named(&empty, Some("empty"));
-        self.results.add_named(&self.scroller, Some("list"));
+        for part in [self.no_secrets.upcast_ref::<gtk::Widget>(), self.add_first.upcast_ref(), import.upcast_ref(), hint.upcast_ref()] {
+            self.empty.append(part);
+        }
+        self.empty.set_halign(gtk::Align::Center);
+        self.empty.set_valign(gtk::Align::Center);
+        self.scroller.set_propagate_natural_height(true);
+        self.results.add_named(&kit::column(0, &[self.scroller.upcast_ref(), self.empty.upcast_ref()]), Some("list"));
         self.results.add_named(&nothing, Some("nothing"));
         self.pages.add_named(&self.results, Some("Secrets"));
         self.pages.add_named(self.settings.widget(), Some("Settings"));
@@ -328,6 +339,10 @@ impl Main {
     fn go(&self, page: &str, title: &str) {
         self.pages.set_visible_child_name(page);
         self.title.set_label(title);
+        // Only a server's name can be long enough to give way to the controls.
+        let is_server = page == "Server";
+        self.title.set_ellipsize(if is_server { pango::EllipsizeMode::End } else { pango::EllipsizeMode::None });
+        self.title.set_tooltip_text(is_server.then_some(title));
         self.mark_tab();
         if self.split.is_collapsed() {
             self.split.set_show_sidebar(false);
@@ -361,12 +376,15 @@ impl Main {
         };
         self.items.replace(items);
         self.settings.load().await?;
-        self.settings_indicator.set_visible(!secrets.is_empty() && self.settings.backup_is_stale());
+        // Only the local vault needs a backup, the server keeps the history of the others.
+        let is_local = |(path, _): &(String, Mode)| !vaults.iter().any(|(vault, _)| path.split('/').next() == Some(vault));
+        self.settings_indicator.set_visible(secrets.iter().any(is_local) && self.settings.backup_is_stale());
         let has_same_vaults = *self.vaults.borrow() == vaults;
         let is_same = has_same_vaults && *self.secrets.borrow() == secrets && *self.held.borrow() == held;
         if is_same && self.rows.borrow().is_some() {
             return Ok(());
         }
+        self.app.closed.borrow_mut().retain(|path| secrets.iter().any(|(name, _)| name.starts_with(path.as_str())));
         self.secrets.replace(secrets);
         self.held.replace(held);
         self.vaults.replace(vaults);
@@ -437,13 +455,17 @@ impl Main {
             self.list.add_css_class("flat");
             tree::find(&self.secrets.borrow(), wanted)
         };
-        let page = if !nodes.is_empty() {
-            "list"
-        } else if wanted.is_empty() {
-            "empty"
-        } else {
-            "nothing"
-        };
+        let page = if !nodes.is_empty() || wanted.is_empty() { "list" } else { "nothing" };
+        // A vault that waits for its password may hold secrets.
+        let is_closed = self.vaults.borrow().iter().any(|(_, state)| *state == SyncState::NewPassword);
+        let is_empty = wanted.is_empty() && self.secrets.borrow().is_empty() && !is_closed;
+        let has_vaults = !self.vaults.borrow().is_empty();
+        self.no_secrets.set_label(if has_vaults { "No secrets yet" } else { "The vault holds no secrets" });
+        self.add_first.set_visible(has_vaults);
+        self.empty.set_visible(is_empty);
+        self.empty.set_vexpand(is_empty);
+        self.scroller.set_visible(!nodes.is_empty());
+        self.scroller.set_vexpand(!is_empty);
         self.results.set_visible_child_name(page);
         self.nothing.set_label(&format!("No secret matches “{wanted}”"));
 
@@ -551,7 +573,12 @@ impl Main {
         let line = kit::row(6, &[expander.upcast_ref()]);
         match &node.kind {
             Kind::Vault { state, count, .. } => {
-                expander.set_child(Some(&kit::row(9, &[kit::label(&node.name, "pfx").upcast_ref(), kit::label(&count.to_string(), "n").upcast_ref()])));
+                let name = heading(&node.name);
+                name.set_tooltip_text(Some(&node.name));
+                let number = kit::label(&count.to_string(), "n");
+                // A vault that could not be opened is not known to hold nothing.
+                number.set_visible(*count > 0 || state.is_none_or(|state| state == SyncState::Current));
+                expander.set_child(Some(&kit::row(9, &[name.upcast_ref(), number.upcast_ref()])));
                 expander.set_hexpand(true);
                 line.add_css_class("vault");
                 if let Some(state) = state {
@@ -559,7 +586,7 @@ impl Main {
                 }
             }
             Kind::Prefix { count, .. } => {
-                expander.set_child(Some(&kit::row(9, &[kit::label(&node.name, "pfx").upcast_ref(), kit::label(&count.to_string(), "n").upcast_ref()])));
+                expander.set_child(Some(&kit::row(9, &[heading(&node.name).upcast_ref(), kit::label(&count.to_string(), "n").upcast_ref()])));
                 if !self.vaults.borrow().is_empty() {
                     expander.set_hexpand(true);
                     let button = kit::button("Move to…", "link");
@@ -603,7 +630,8 @@ impl Main {
                 line.append(&ui.object::<gtk::Box>("actions").expect("copy actions"));
             }
         }
-        if !node.path.is_empty() {
+        // A vault row has its own tooltips, on its name and its state.
+        if !matches!(node.kind, Kind::Vault { .. }) {
             line.set_tooltip_text(Some(&node.path));
         }
         line
@@ -611,8 +639,15 @@ impl Main {
 
     fn vault_controls(self: &Rc<Self>, line: &gtk::Box, name: &str, state: SyncState) {
         if state != SyncState::Current {
-            let text = kit::label(kit::state_text(state), "errt");
+            // A button, so that the keyboard reaches the explanation on the vault's page.
+            let text = kit::button(kit::state_text(state), "link errt");
             text.set_tooltip_text(kit::state_note(state));
+            let (main, name) = (Rc::downgrade(self), name.to_owned());
+            text.connect_clicked(move |_| {
+                if let Some(main) = main.upgrade() {
+                    main.show_server(&name);
+                }
+            });
             line.append(&text);
         }
         if state == SyncState::NewPassword {
@@ -640,6 +675,13 @@ impl Main {
             }
         });
     }
+}
+
+/// A name that gives way to the controls beside it.
+fn heading(text: &str) -> gtk::Label {
+    let label = kit::label(text, "pfx");
+    label.set_ellipsize(pango::EllipsizeMode::End);
+    label
 }
 
 pub async fn value(app: &Rc<App>, path: &str) -> Result<Secret> {

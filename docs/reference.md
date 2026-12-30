@@ -125,7 +125,7 @@ The daemon checks each server at unlock, every three minutes while unlocked, and
 | `new password` | This vault closes | `envault sync --refresh <vault>` asks for the new password and saves it after opening the vault |
 | `refused` | Last accepted copy, with a warning | Refused if the history was rewritten or the new file is damaged |
 
-`envault move` renames what it moves: `shop/STRIPE_KEY` moved to `home` becomes `home/shop/STRIPE_KEY`, and `default/` is dropped. Update commands and `envault.toml` files that use the old name; envault tells you the new one. Both server vaults must be `current`. The move is refused if the new name exists with another value or ask mode.
+`envault move` renames what it moves: `shop/STRIPE_KEY` moved to `home` becomes `home/shop/STRIPE_KEY`, and `default/` is dropped. The [item](#items) record of a moved prefix moves with it. Update commands and `envault.toml` files that use the old name; envault tells you the new one. Both server vaults must be `current`. The move is refused if the new name exists with another value or ask mode, or is already another item.
 
 Changes to different secrets can be retried after a concurrent push. If another computer changed the same secret, envault stops and asks you to check that value before retrying.
 

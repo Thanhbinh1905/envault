@@ -957,7 +957,7 @@ impl Vault {
             })
         {
             return Err(Error::needs_fix(format!(
-                "{name}/ is already in use. Rename the existing vault or local secrets under {name}/ before connecting."
+                "{name}/ is already in use here. Add what is under {name}/ again with another prefix, delete the old secrets, then connect again. A new server vault can take another name instead."
             )));
         }
         Ok(())

@@ -1,6 +1,6 @@
 //! Connects this computer to a server vault: pair first, then the vault's password.
 
-use std::rc::Rc;
+use std::{cell::RefCell, rc::Rc};
 
 use adw::prelude::*;
 use envault::{
@@ -16,6 +16,8 @@ use crate::{app::App, daemon, kit, setup};
 struct Flow {
     app: Rc<App>,
     dialog: adw::Dialog,
+    /// The computer name and the SSH address, which Back keeps. A link is spent.
+    typed: Rc<RefCell<(String, String)>>,
 }
 
 /// The parts that each step of the flow has.
@@ -29,7 +31,7 @@ struct Step {
 impl Flow {
     fn new(app: &Rc<App>) -> Self {
         let dialog = adw::Dialog::builder().title("Connect to my server").build();
-        Self { app: Rc::clone(app), dialog }
+        Self { app: Rc::clone(app), dialog, typed: Rc::new(RefCell::new((hostname(), String::new()))) }
     }
 
     fn step(&self, heading: &str, hint: &str, fields: &[&gtk::Widget], back: Option<&str>, next: &str) -> Step {
@@ -87,7 +89,11 @@ impl Flow {
             .placeholder_text(if is_ssh { "git@example.com:vault.git" } else { "https://vault.example.com/#…" })
             .activates_default(true)
             .build();
-        let computer = gtk::Entry::builder().text(hostname()).activates_default(true).build();
+        let (name, ssh) = self.typed.borrow().clone();
+        let computer = gtk::Entry::builder().text(name).activates_default(true).build();
+        if is_ssh {
+            entry.set_text(&ssh);
+        }
         let address = kit::field(&kit::label(if is_ssh { "SSH address" } else { "Pairing link" }, "fl"), &entry);
         let named = kit::field(&kit::label("Name of this computer", "fl"), &computer);
         let step = if is_ssh {
@@ -117,6 +123,8 @@ impl Flow {
                 input.grab_focus();
                 return;
             }
+            let ssh = if is_ssh { address.to_string() } else { String::new() };
+            flow.typed.replace((computer.clone(), ssh));
             flow.pair(&step, &busy, address, computer);
         });
         entry.grab_focus();
@@ -168,12 +176,16 @@ impl Flow {
         let (input, named_input) = (password.clone(), name.clone());
         step.next.clone().connect_clicked(move |_| {
             let chosen = kit::text(&input);
-            let problem = if chosen.is_empty() {
+            let taken = is_new && matches!(named_input.text().trim(), "" | "default");
+            if taken {
+                named_input.grab_focus();
+            }
+            let problem = if taken {
+                Some("Name the vault with a word other than default, such as home.".to_owned())
+            } else if chosen.is_empty() {
                 Some("Enter the master password.".to_owned())
             } else if !is_new {
                 None
-            } else if named_input.text().trim().is_empty() {
-                Some("Name the vault, such as home.".to_owned())
             } else if let Err(error) = vault::check_password(&chosen) {
                 Some(kit::sentence(&error.message))
             } else {

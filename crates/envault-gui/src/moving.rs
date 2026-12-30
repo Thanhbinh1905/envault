@@ -51,6 +51,7 @@ pub fn show(app: &Rc<App>, what: &str) {
     .to_owned();
     let show_preview = {
         let (preview, targets, list) = (preview.clone(), targets.clone(), list.clone());
+        let (states, problem, from) = (app.vaults(), problem.clone(), from.cloned());
         let what = what.to_owned();
         move || {
             let new = match &targets[list.selected() as usize] {
@@ -59,6 +60,12 @@ pub fn show(app: &Rc<App>, what: &str) {
                 None => envault::vault::full_name(&bare),
             };
             preview.set_label(&if is_prefix { format!("Its secrets move to {new}") } else { format!("{what} becomes {new}") });
+            // Says before Move what would refuse it. The daemon checks again.
+            let trouble = [from.as_ref(), targets[list.selected() as usize].as_ref()].into_iter().flatten().find_map(|vault| {
+                let (_, state) = states.iter().find(|(name, _)| name == vault)?;
+                Some(format!("{vault}: {}", kit::state_note(*state)?))
+            });
+            kit::show_problem(&problem, &trouble.unwrap_or_default());
         }
     };
     show_preview();

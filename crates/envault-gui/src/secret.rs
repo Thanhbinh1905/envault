@@ -482,6 +482,9 @@ impl Dialog {
             name.add_css_class("err");
             name.grab_focus();
             name.select_region(0, -1);
+        } else if !self.value.grab_focus() {
+            // The controls that were off lost the focus, without which Escape does nothing.
+            self.close.grab_focus();
         }
     }
 
