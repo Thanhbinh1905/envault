@@ -1,4 +1,4 @@
-//! The settings page. Each control is one key of `envault config`, except the appearance.
+//! The settings page for the app and vault.
 
 use std::{
     cell::{Cell, RefCell},
@@ -11,6 +11,7 @@ use envault::{
     ipc::{Reply, Request, State},
     polkit,
     popup::Popup,
+    setup::{self, Agent},
     vault::{self, Approval, GUI_SIGN_OUT_MINUTES, Setting, Settings},
 };
 use gtk::{gio, glib};
@@ -29,6 +30,7 @@ pub struct Page {
     approval: Choice<Approval>,
     sign_out: Choice<Option<u32>>,
     auto_lock: Choice<Option<u32>>,
+    login: gtk::Button,
     backup_status: gtk::Label,
     backup_stale: Cell<bool>,
 }
@@ -101,6 +103,23 @@ fn approval_text(approval: Approval) -> String {
     }
 }
 
+fn skill_button(app: &Rc<App>, agent: Agent) -> gtk::Button {
+    let button = kit::button("Install", "ghost");
+    let app = Rc::downgrade(app);
+    button.connect_clicked(move |button| {
+        let Some(app) = app.upgrade() else { return };
+        let button = button.clone();
+        button.set_sensitive(false);
+        glib::spawn_future_local(async move {
+            let result = daemon::blocking(move || agent.install_skill()).await;
+            app.toast(if result.is_ok() { "Skill installed." } else { "Couldn't install this skill." });
+            button.set_sensitive(true);
+            button.grab_focus();
+        });
+    });
+    button
+}
+
 fn labelled<T: Copy>(values: &[T], label: impl Fn(T) -> String) -> Vec<(T, String)> {
     values.iter().map(|value| (*value, label(*value))).collect()
 }
@@ -119,6 +138,7 @@ impl Page {
             approval: Choice::new(labelled(&[Approval::Button, Approval::Password], approval_text)),
             sign_out: Choice::new(labelled(&sign_out, sign_out_text)),
             auto_lock: Choice::new(labelled(&[None, Some(15), Some(60)], auto_lock_text)),
+            login: kit::button("Turn on", "ghost"),
             backup_status,
             backup_stale: Cell::default(),
         });
@@ -166,12 +186,41 @@ impl Page {
         let restore = kit::button("Restore", "ghost");
         let this = Rc::clone(app);
         restore.connect_clicked(move |_| restore_vault(&this));
+        let claude = skill_button(app, Agent::ClaudeCode);
+        let codex = skill_button(app, Agent::Codex);
+        let (import, import_hint) = crate::setup::import_action(app, None);
+        import.set_label("Import");
+        import.remove_css_class("primary");
+        import.add_css_class("ghost");
+        let settings = Rc::downgrade(&page);
+        page.login.connect_clicked(move |button| {
+            let Some(page) = settings.upgrade() else { return };
+            button.set_sensitive(false);
+            glib::spawn_future_local(async move {
+                let result = daemon::blocking(|| {
+                    let enabled = !setup::starts_at_login()?;
+                    setup::start_at_login(enabled)?;
+                    Ok(enabled)
+                })
+                .await;
+                match result {
+                    Ok(enabled) => page.show_login(enabled),
+                    Err(_) => page.app.toast("Couldn't change whether envault starts at login."),
+                }
+                page.login.set_sensitive(true);
+                page.login.grab_focus();
+            });
+        });
         let rows = [
             ("Appearance", appearance.upcast_ref()),
             ("Approval popup", page.popup.list.upcast_ref()),
             ("Allow a command with", page.approval.list.upcast_ref()),
             ("Sign out of this window after", page.sign_out.list.upcast_ref()),
             ("Lock the vault after", page.auto_lock.list.upcast_ref()),
+            ("Start envault at login", page.login.upcast_ref()),
+            ("Claude Code skill", claude.upcast_ref()),
+            ("Codex skill", codex.upcast_ref()),
+            ("Import a .env file", import.upcast_ref()),
             ("Master password", password.upcast_ref::<gtk::Widget>()),
             ("Vault backup", backup.upcast_ref::<gtk::Widget>()),
             ("Restore a backup", restore.upcast_ref::<gtk::Widget>()),
@@ -180,11 +229,13 @@ impl Page {
             let label = kit::label(name, "");
             label.set_hexpand(true);
             control.update_relation(&[gtk::accessible::Relation::LabelledBy(&[label.upcast_ref()])]);
-            let detail = if name == "Vault backup" {
-                kit::column(3, &[label.upcast_ref(), page.backup_status.upcast_ref()])
-            } else {
-                kit::column(0, &[label.upcast_ref()])
-            };
+            let detail = kit::column(3, &[label.upcast_ref()]);
+            match name {
+                "Vault backup" => detail.append(&page.backup_status),
+                "Import a .env file" => detail.append(&import_hint),
+                _ => (),
+            }
+            control.set_valign(gtk::Align::Center);
             detail.set_hexpand(true);
             detail.set_valign(gtk::Align::Center);
             let row = kit::row(12, &[detail.upcast_ref(), control]);
@@ -227,6 +278,9 @@ impl Page {
     }
 
     pub async fn load(&self) -> Result<()> {
+        if let Ok(enabled) = daemon::blocking(setup::starts_at_login).await {
+            self.show_login(enabled);
+        }
         let (text, stale) = match daemon::last_backup_unix().await {
             Ok(Some(saved)) => {
                 let date = glib::DateTime::from_unix_local(saved as i64).map_or_else(|_| "unknown date".to_owned(), |date| date_text(&date));
@@ -249,6 +303,10 @@ impl Page {
         self.backup_status.set_label(&text);
         self.backup_status.set_css_classes(&[if stale { "backup-stale" } else { "backup-date" }]);
         self.request(None).await
+    }
+
+    fn show_login(&self, enabled: bool) {
+        self.login.set_label(if enabled { "Turn off" } else { "Turn on" });
     }
 
     fn finish(&self, saved: bool) {
@@ -365,6 +423,15 @@ fn backup_failed(app: &Rc<App>, path: std::path::PathBuf, error: daemon::BackupE
     alert.present(Some(&app.window));
 }
 
+pub fn restore_first_vault(app: &Rc<App>) {
+    let app = Rc::clone(app);
+    glib::spawn_future_local(async move {
+        if let Some(path) = backup_file(&app).await {
+            restore_dialog(&app, path, true, true);
+        }
+    });
+}
+
 pub fn restore_vault(app: &Rc<App>) {
     let app = Rc::clone(app);
     glib::spawn_future_local(async move {
@@ -395,7 +462,7 @@ pub fn restore_vault(app: &Rc<App>) {
         };
         let Some(path) = path else { return };
         let no_vault = matches!(daemon::status().await, Ok(State::None));
-        restore_dialog(&app, path, no_vault);
+        restore_dialog(&app, path, no_vault, false);
     });
 }
 
@@ -428,7 +495,7 @@ fn is_active_vault(path: &std::path::Path) -> bool {
     path == vault.as_path() || path.canonicalize().ok().zip(vault.canonicalize().ok()).is_some_and(|(selected, active)| selected == active)
 }
 
-fn dialog_cancelled(error: &glib::Error) -> bool {
+pub(crate) fn dialog_cancelled(error: &glib::Error) -> bool {
     error.matches(gtk::DialogError::Dismissed) || error.matches(gtk::DialogError::Cancelled) || error.matches(gtk::gio::IOErrorEnum::Cancelled)
 }
 
@@ -482,7 +549,7 @@ fn file_date(path: &std::path::Path) -> String {
         .map_or_else(|| "Date unavailable".to_owned(), |date| date_time_text(&date))
 }
 
-fn restore_dialog(app: &Rc<App>, path: std::path::PathBuf, no_vault: bool) {
+fn restore_dialog(app: &Rc<App>, path: std::path::PathBuf, no_vault: bool, first: bool) {
     let password = kit::password();
     let problem = kit::problem();
     let busy = kit::Busy::new();
@@ -520,8 +587,12 @@ fn restore_dialog(app: &Rc<App>, path: std::path::PathBuf, no_vault: bool) {
     busy.controls(&body);
     let content = kit::column(18, &[busy.widget.upcast_ref(), body.upcast_ref()]);
     kit::fill_dialog(&dialog, &content);
-    let closed = dialog.clone();
-    cancel.connect_clicked(move |_| closed.force_close());
+    let closed = dialog.downgrade();
+    cancel.connect_clicked(move |_| {
+        if let Some(dialog) = closed.upgrade() {
+            dialog.force_close();
+        }
+    });
     let problem_changed = problem.clone();
     let input_changed = password.clone();
     password.connect_changed(move |_| {
@@ -530,9 +601,10 @@ fn restore_dialog(app: &Rc<App>, path: std::path::PathBuf, no_vault: bool) {
     });
     let is_busy = Rc::new(Cell::default());
     let (restore_app, restore_dialog, restore_password, restore_problem, restore_busy) =
-        (Rc::clone(app), dialog.clone(), password.clone(), problem.clone(), busy.clone());
+        (Rc::clone(app), dialog.downgrade(), password.clone(), problem.clone(), busy.clone());
     let restore_running = Rc::clone(&is_busy);
     restore.connect_clicked(move |_| {
+        let Some(dialog) = restore_dialog.upgrade() else { return };
         if restore_running.replace(true) {
             return;
         }
@@ -544,11 +616,11 @@ fn restore_dialog(app: &Rc<App>, path: std::path::PathBuf, no_vault: bool) {
             return kit::retry(&restore_password);
         }
         kit::show_problem(&restore_problem, "");
-        restore_dialog.set_can_close(false);
+        dialog.set_can_close(false);
         restore_busy.set(true, "Restoring the vault…");
         let (app, dialog, input, problem, busy, path, running) = (
             Rc::clone(&restore_app),
-            restore_dialog.clone(),
+            dialog,
             restore_password.clone(),
             restore_problem.clone(),
             restore_busy.clone(),
@@ -558,7 +630,7 @@ fn restore_dialog(app: &Rc<App>, path: std::path::PathBuf, no_vault: bool) {
         glib::spawn_future_local(async move {
             let result = async {
                 daemon::ensure_installed().await?;
-                daemon::restore(path, entered).await
+                daemon::restore(path, entered.clone(), first).await
             }
             .await;
             match result {
@@ -568,7 +640,11 @@ fn restore_dialog(app: &Rc<App>, path: std::path::PathBuf, no_vault: bool) {
                     let notice = format!("Sign in with the backup's master password.{previous}");
                     let warning = warning.map(|_| "Warning: the backup date in Settings may be wrong. Make a new backup.".to_owned());
                     dialog.force_close();
-                    app.restored_backup(RestoreNotice { text: notice, warning });
+                    if first && app.sign_in(entered).await.is_ok() {
+                        crate::setup::finish(&app, true, warning.as_deref()).await;
+                    } else {
+                        app.restored_backup(RestoreNotice { text: notice, warning });
+                    }
                 }
                 Ok(_) => {
                     running.set(false);
@@ -577,20 +653,29 @@ fn restore_dialog(app: &Rc<App>, path: std::path::PathBuf, no_vault: bool) {
                     restore_error(&input, &problem, "The restore request failed.");
                 }
                 Err(error) => {
-                    running.set(false);
-                    busy.set(false, "");
-                    dialog.set_can_close(true);
-                    restore_error(&input, &problem, &kit::password_problem(&error));
+                    if first && matches!(daemon::status().await, Ok(State::Locked | State::Unlocked { .. })) {
+                        dialog.force_close();
+                        app.show_start(false);
+                        app.toast("A vault already exists. Sign in to use it.");
+                    } else {
+                        running.set(false);
+                        busy.set(false, "");
+                        dialog.set_can_close(true);
+                        restore_error(&input, &problem, &kit::password_problem(&error));
+                    }
                 }
             }
         });
     });
-    let escape_dialog = dialog.clone();
+    let escape_dialog = dialog.downgrade();
     let escape_running = Rc::clone(&is_busy);
     let keys = gtk::EventControllerKey::new();
     keys.connect_key_pressed(move |_, key, _, _| {
-        if key == gtk::gdk::Key::Escape && !escape_running.get() {
-            escape_dialog.force_close();
+        if key == gtk::gdk::Key::Escape
+            && !escape_running.get()
+            && let Some(dialog) = escape_dialog.upgrade()
+        {
+            dialog.force_close();
             glib::Propagation::Stop
         } else {
             glib::Propagation::Proceed

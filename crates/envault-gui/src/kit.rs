@@ -1,7 +1,5 @@
 //! Small widgets with the look of envault.
 
-use std::cell::RefCell;
-
 use adw::prelude::*;
 use envault::{error, error::Error, files, ipc::Secret, vault::Mode};
 use gtk::{gdk, glib, pango};
@@ -120,7 +118,7 @@ pub struct Busy {
     pub widget: gtk::Box,
     spinner: gtk::Spinner,
     label: gtk::Label,
-    controls: RefCell<Option<gtk::Widget>>,
+    controls: glib::WeakRef<gtk::Widget>,
 }
 
 impl Busy {
@@ -130,11 +128,11 @@ impl Busy {
         let widget = row(6, &[spinner.upcast_ref(), label.upcast_ref()]);
         spinner.set_visible(false);
         label.set_visible(false);
-        Self { widget, spinner, label, controls: RefCell::default() }
+        Self { widget, spinner, label, controls: glib::WeakRef::new() }
     }
 
     pub fn controls(&self, widget: &impl IsA<gtk::Widget>) {
-        self.controls.replace(Some(widget.as_ref().clone().upcast()));
+        self.controls.set(Some(widget.upcast_ref()));
     }
 
     pub async fn run<T>(&self, text: &str, task: impl std::future::Future<Output = T>) -> T {
@@ -145,7 +143,7 @@ impl Busy {
     }
 
     pub fn set(&self, active: bool, text: &str) {
-        if let Some(controls) = &*self.controls.borrow() {
+        if let Some(controls) = self.controls.upgrade() {
             controls.set_sensitive(!active);
         }
         self.spinner.set_visible(active);

@@ -20,5 +20,6 @@ mod mask;
 pub mod polkit;
 pub mod popup;
 mod seal;
+pub mod setup;
 mod sync_git;
 pub mod vault;

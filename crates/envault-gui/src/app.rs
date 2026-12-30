@@ -394,6 +394,14 @@ impl App {
         }
     }
 
+    /// Holds the password back at first, so that a name in use is reported and not replaced.
+    pub async fn store_new(self: &Rc<Self>, build: impl Fn(Option<Secret>) -> Request) -> Result<Reply> {
+        match self.send(|_| build(None)).await? {
+            Reply::Need(Need::Password) => self.send(build).await,
+            reply => Ok(reply),
+        }
+    }
+
     pub fn restored_backup(self: &Rc<Self>, notice: RestoreNotice) {
         self.kept.take();
         self.password.take();
@@ -409,6 +417,10 @@ impl App {
 
     pub fn restore_notice(&self) -> Option<RestoreNotice> {
         self.restore_notice.borrow().clone()
+    }
+
+    pub fn is_signed_in(&self) -> bool {
+        self.password.borrow().is_some()
     }
 
     pub fn secret_count(&self) -> Option<usize> {

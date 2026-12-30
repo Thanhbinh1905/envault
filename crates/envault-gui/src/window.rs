@@ -16,6 +16,7 @@ use crate::{
     kit,
     secret::Dialog,
     settings::Page as SettingsPage,
+    setup,
     tree::{self, Kind, Node},
 };
 
@@ -97,8 +98,17 @@ impl Main {
         let search = self.search.clone();
         clear.connect_clicked(move |_| search.set_text(""));
         self.nothing.set_xalign(0.5);
+        let no_secrets = kit::label("The vault holds no secrets", "dim");
+        no_secrets.set_xalign(0.5);
         let nothing = kit::column(4, &[self.nothing.upcast_ref(), clear.upcast_ref()]);
         nothing.set_valign(gtk::Align::Center);
+        let (import, hint) = setup::import_action(&self.app, None);
+        import.set_halign(gtk::Align::Center);
+        hint.set_justify(gtk::Justification::Center);
+        let empty = kit::column(8, &[no_secrets.upcast_ref(), import.upcast_ref(), hint.upcast_ref()]);
+        empty.set_halign(gtk::Align::Center);
+        empty.set_valign(gtk::Align::Center);
+        self.results.add_named(&empty, Some("empty"));
         self.results.add_named(&self.scroller, Some("list"));
         self.results.add_named(&nothing, Some("nothing"));
         self.pages.add_named(&self.results, Some("Secrets"));
@@ -215,7 +225,8 @@ impl Main {
     }
 
     fn sidebar(self: &Rc<Self>, title: &gtk::Label) -> adw::ToolbarView {
-        let tabs = gtk::ListBox::builder().selection_mode(gtk::SelectionMode::Browse).margin_top(6).build();
+        // GTK can change the focused row when the sidebar reappears after a resize.
+        let tabs = gtk::ListBox::builder().selection_mode(gtk::SelectionMode::None).margin_top(6).build();
         for (icon, name) in [("dialog-password", "Secrets"), ("emblem-system", "Settings")] {
             let image = gtk::Image::from_icon_name(&format!("{icon}-symbolic"));
             let label = kit::label(name, "");
@@ -225,13 +236,27 @@ impl Main {
             } else {
                 kit::row(11, &[image.upcast_ref(), label.upcast_ref()])
             };
-            tabs.append(&gtk::ListBoxRow::builder().child(&tab).build());
+            let row = gtk::ListBoxRow::builder().child(&tab).build();
+            row.update_state(&[gtk::accessible::State::Selected(Some(name == "Secrets"))]);
+            if name == "Secrets" {
+                row.add_css_class("current");
+            }
+            tabs.append(&row);
         }
         let (main, title) = (Rc::downgrade(self), title.clone());
-        tabs.connect_row_selected(move |_, row| {
-            let (Some(main), Some(row)) = (main.upgrade(), row) else {
-                return;
-            };
+        tabs.connect_row_activated(move |tabs, row| {
+            let Some(main) = main.upgrade() else { return };
+            for index in 0..2 {
+                if let Some(tab) = tabs.row_at_index(index) {
+                    let current = index == row.index();
+                    if current {
+                        tab.add_css_class("current");
+                    } else {
+                        tab.remove_css_class("current");
+                    }
+                    tab.update_state(&[gtk::accessible::State::Selected(Some(current))]);
+                }
+            }
             let page = ["Secrets", "Settings"][row.index().clamp(0, 1) as usize];
             main.pages.set_visible_child_name(page);
             title.set_label(page);
@@ -239,7 +264,6 @@ impl Main {
                 main.split.set_show_sidebar(false);
             }
         });
-        tabs.select_row(tabs.row_at_index(0).as_ref());
 
         let brand = kit::row(9, &[kit::logo(26).upcast_ref(), kit::label("envault", "ttl").upcast_ref()]);
         brand.set_margin_start(12);
@@ -260,7 +284,7 @@ impl Main {
             return Err(Error::version_mismatch());
         };
         self.settings.load().await?;
-        self.settings_indicator.set_visible(self.settings.backup_is_stale());
+        self.settings_indicator.set_visible(!secrets.is_empty() && self.settings.backup_is_stale());
         let is_same = *self.secrets.borrow() == secrets && *self.held.borrow() == held;
         if is_same && self.rows.borrow().is_some() {
             return Ok(());
@@ -297,11 +321,15 @@ impl Main {
             self.list.add_css_class("flat");
             tree::find(&self.secrets.borrow(), wanted)
         };
-        let page = if nodes.is_empty() { "nothing" } else { "list" };
+        let page = if !nodes.is_empty() {
+            "list"
+        } else if wanted.is_empty() {
+            "empty"
+        } else {
+            "nothing"
+        };
         self.results.set_visible_child_name(page);
-        self.nothing.set_label(&if wanted.is_empty() { "The vault holds no secrets".to_owned() } else { format!("No secret matches “{wanted}”") });
-        let clear = self.nothing.next_sibling();
-        clear.inspect(|clear| clear.set_visible(!wanted.is_empty()));
+        self.nothing.set_label(&format!("No secret matches “{wanted}”"));
 
         let place = self.scroller.vadjustment();
         let top = place.value();

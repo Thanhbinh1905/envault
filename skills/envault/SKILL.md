@@ -59,7 +59,7 @@ secrets = [
 
 A name without a prefix means `default/<NAME>`. Two secrets for one variable are refused.
 
-If the secret is not stored, ask the User to run `envault set shop/STRIPE_KEY` in a terminal and to type the value there, not in the chat.
+If the secret is not stored, ask the User to add `shop/STRIPE_KEY` in the envault app. On a machine without the app, ask them to run `envault set shop/STRIPE_KEY`. They enter the value there, not in the chat.
 
 ## Check the state
 

@@ -411,13 +411,21 @@ impl Sync {
                 | Request::Import { password, .. } => password,
                 _ => return Err(Error::version_mismatch().into()),
             };
+            let open = vault.existing()?;
             let need = match &request {
                 Request::Set { name, .. }
                 | Request::Save {
                     name,
                     value: Some(_),
                     ..
-                } if vault.existing()?.entry(name).is_some() => Need::PasswordToReplace,
+                } if open.entry(name).is_some() => Need::PasswordToReplace,
+                Request::Import { secrets, .. }
+                    if secrets.iter().any(|(name, value)| {
+                        open.entry(name).is_some_and(|entry| entry.value != *value)
+                    }) =>
+                {
+                    Need::PasswordToReplace
+                }
                 _ => Need::Password,
             };
             let open = vault.authorized(password.clone(), need)?;
