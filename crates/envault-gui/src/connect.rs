@@ -18,6 +18,8 @@ struct Flow {
     dialog: adw::Dialog,
     /// The computer name and the SSH address, which Back keeps. A link is spent.
     typed: Rc<RefCell<(String, String)>>,
+    /// The handlers of the steps' buttons. They hold the dialog and its password fields.
+    clicks: Rc<RefCell<Vec<(gtk::Button, glib::SignalHandlerId)>>>,
 }
 
 /// The parts that each step of the flow has.
@@ -31,7 +33,19 @@ struct Step {
 impl Flow {
     fn new(app: &Rc<App>) -> Self {
         let dialog = adw::Dialog::builder().title("Connect to my server").build();
-        Self { app: Rc::clone(app), dialog, typed: Rc::new(RefCell::new((hostname(), String::new()))) }
+        let clicks: Rc<RefCell<Vec<(gtk::Button, glib::SignalHandlerId)>>> = Rc::default();
+        let held = Rc::clone(&clicks);
+        dialog.connect_closed(move |_| {
+            for (button, handler) in held.take() {
+                button.disconnect(handler);
+            }
+        });
+        Self { app: Rc::clone(app), dialog, typed: Rc::new(RefCell::new((hostname(), String::new()))), clicks }
+    }
+
+    fn on_click(&self, button: &gtk::Button, action: impl Fn() + 'static) {
+        let handler = button.connect_clicked(move |_| action());
+        self.clicks.borrow_mut().push((button.clone(), handler));
     }
 
     fn step(&self, heading: &str, hint: &str, fields: &[&gtk::Widget], back: Option<&str>, next: &str) -> Step {
@@ -106,10 +120,10 @@ impl Flow {
         let busy = setup::busy_form(&self.dialog, &step.form);
         kit::show_problem(&step.problem, problem);
         let flow = self.clone();
-        step.back.connect_clicked(move |_| flow.address(!is_ssh, ""));
+        self.on_click(&step.back, move || flow.address(!is_ssh, ""));
         let flow = self.clone();
         let input = entry.clone();
-        step.next.clone().connect_clicked(move |_| {
+        self.on_click(&step.next.clone(), move || {
             let address = Secret::new(input.text().trim().into());
             let computer = computer.text().trim().to_owned();
             let is_link = address.starts_with("https://") && address.contains("/#");
@@ -171,10 +185,10 @@ impl Flow {
         let busy = setup::busy_form(&self.dialog, &step.form);
         let flow = self.clone();
         let is_ssh = !address.starts_with("https://");
-        step.back.connect_clicked(move |_| flow.address(is_ssh, ""));
+        self.on_click(&step.back, move || flow.address(is_ssh, ""));
         let flow = self.clone();
         let (input, named_input) = (password.clone(), name.clone());
-        step.next.clone().connect_clicked(move |_| {
+        self.on_click(&step.next.clone(), move || {
             let chosen = kit::text(&input);
             let taken = is_new && matches!(named_input.text().trim(), "" | "default");
             if taken {
@@ -291,7 +305,7 @@ pub fn new_password(app: &Rc<App>, name: &str) {
     let step = flow.step("Password changed", &hint, &[field.upcast_ref()], None, "Open vault");
     let busy = setup::busy_form(&flow.dialog, &step.form);
     let (this, input, name) = (flow.clone(), password.clone(), name.to_owned());
-    step.next.clone().connect_clicked(move |_| {
+    flow.on_click(&step.next.clone(), move || {
         if input.text().is_empty() {
             return kit::show_problem(&step.problem, "Enter the new password.");
         }
