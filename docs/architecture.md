@@ -62,7 +62,9 @@ Each connection carries one request. A message is two 32-bit lengths, a JSON doc
 
 ## The vault
 
-`vault.age` is a JSON document encrypted with the master password in the [age](https://age-encryption.org) format. It holds the settings and, for each secret, the value and the ask mode. Its mode is 0600.
+`vault.age` is a JSON document encrypted with the master password in the [age](https://age-encryption.org) format. Its file mode is 0600. Format 2 keeps settings and secrets, with fields for item records, password reprompts, and named server vaults. The local vault can store server vault passwords inside its encrypted file.
+
+The first unlock of a format 1 vault keeps the original as `vault.age.before-format-2-<date>.age` and replaces the active file with format 2. Existing values, ask modes, and settings carry over. Restoring a format 1 backup copies its bytes unchanged; the first unlock converts that copy.
 
 Each change derives the encryption key with scrypt at work factor 2^18, which takes about half a second on a recent laptop. Up to 0.3.0, `age` timed the machine and chose the factor for each write, often 2^19 or 2^20. Such a vault still opens, at its old speed, and its next change uses 2^18. `restore` copies the backup as it is, with its factor. This is a trade of strength for speed: guessing the password of a stolen vault file is 4 times cheaper than at 2^20, so choose a strong master password.
 
