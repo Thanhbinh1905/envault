@@ -383,7 +383,6 @@ impl Main {
         if is_same && self.rows.borrow().is_some() {
             return Ok(());
         }
-        self.app.closed.borrow_mut().retain(|path| secrets.iter().any(|(name, _)| name.starts_with(path.as_str())));
         self.secrets.replace(secrets);
         self.held.replace(held);
         self.vaults.replace(vaults);
@@ -391,6 +390,11 @@ impl Main {
             self.show_vaults();
         }
         self.fill(true);
+        // After the rebuild, which reports a row that goes away as closed.
+        let secrets = self.secrets.borrow();
+        self.app.closed.borrow_mut().retain(|path| secrets.iter().any(|(name, _)| name.starts_with(path.as_str())));
+        drop(secrets);
+        self.show_fold();
         Ok(())
     }
 
