@@ -15,19 +15,37 @@ use adw::prelude::*;
 use envault::{
     error::{Error, Result},
     ipc::{Need, Reply, Request, Secret, State, SyncState},
-    mapping::Mapping,
-    vault::{Mode, now},
+    vault::{ItemType, Mode, now},
 };
 use gtk::{gdk, gio, glib};
 
 use crate::{
-    ID, daemon, kit,
-    secret::{Dialog, Edit},
-    sign_in, tray,
+    ID, daemon, item, kit,
+    secret::{self, Dialog},
+    setup, sign_in, tray,
     window::Main,
 };
 
 const TICK: Duration = Duration::from_secs(2);
+
+/// What the User typed in an open form and did not save.
+pub enum Edit {
+    Secret(secret::Edit),
+    Item(item::Draft),
+}
+
+impl Edit {
+    pub fn title(&self) -> String {
+        match self {
+            Self::Secret(edit) => edit.title().to_owned(),
+            Self::Item(draft) => draft.title(),
+        }
+    }
+}
+
+pub trait Editor {
+    fn unsaved(&self) -> Option<Edit>;
+}
 
 #[derive(Clone)]
 pub struct RestoreNotice {
@@ -44,7 +62,7 @@ pub struct App {
     clipboard_value: RefCell<Option<Secret>>,
     main: RefCell<Option<Rc<Main>>>,
     close_after_settings: Cell<bool>,
-    pub dialog: RefCell<Option<Rc<Dialog>>>,
+    pub dialog: RefCell<Option<Rc<dyn Editor>>>,
     /// The unsaved edit that was open at the sign-out.
     kept: RefCell<Option<Edit>>,
     /// Says on the sign-in screen why the User must sign in again.
@@ -133,6 +151,10 @@ impl App {
             glib::spawn_future_local(async move { app.lock().await });
         });
         add("quit", Self::quit);
+        add("add-secret", Dialog::add);
+        add("add-login", |app| item::add(app, ItemType::Login));
+        add("add-ssh-key", |app| item::add(app, ItemType::SshKey));
+        add("add-note", |app| item::add(app, ItemType::Note));
     }
 
     fn saving_settings(&self) -> bool {
@@ -153,7 +175,7 @@ impl App {
         let Some(application) = self.window.application() else {
             return;
         };
-        let open = self.dialog.borrow().as_ref().and_then(|dialog| dialog.edit());
+        let open = self.dialog.borrow().as_ref().and_then(|dialog| dialog.unsaved());
         let kept = self.kept.borrow();
         let Some(edit) = open.as_ref().or(kept.as_ref()) else {
             return self.quit_app(&application);
@@ -299,8 +321,10 @@ impl App {
         self.main.replace(Some(Rc::clone(&main)));
         main.load_checked();
         self.focus();
-        if let Some(edit) = self.kept.take() {
-            Dialog::resume(self, edit);
+        match self.kept.take() {
+            Some(Edit::Secret(edit)) => Dialog::resume(self, edit),
+            Some(Edit::Item(draft)) => item::resume(self, draft),
+            None => {}
         }
         Ok(())
     }
@@ -337,7 +361,7 @@ impl App {
         self.main.take();
         self.close_after_settings.set(false);
         if let Some(dialog) = self.dialog.take() {
-            self.kept.replace(dialog.edit());
+            self.kept.replace(dialog.unsaved());
         }
         // Alerts and the password dialog hold nothing to keep.
         while let Some(dialog) = self.window.visible_dialog() {
@@ -448,10 +472,58 @@ impl App {
         self.main.borrow().as_ref().map_or_else(Vec::new, |main| main.vaults())
     }
 
-    /// The ask mode and the approvals of a secret, as the list shows them.
-    pub fn stored(&self, name: &str) -> (Mode, Vec<Mapping>) {
-        let main = self.main.borrow();
-        main.as_ref().map_or((Mode::Always, Vec::new()), |main| (main.mode(name), main.held(name)))
+    pub fn main(&self) -> Option<Rc<Main>> {
+        self.main.borrow().clone()
+    }
+
+    pub fn closed_editor(&self, editor: *const u8) {
+        let is_open = self.dialog.borrow().as_ref().is_some_and(|open| std::ptr::eq(Rc::as_ptr(open).cast(), editor));
+        if is_open {
+            self.dialog.take();
+        }
+    }
+
+    /// Runs `then` once the User has typed the master password again.
+    pub fn confirm(self: &Rc<Self>, reason: &str, then: impl Fn() + 'static) {
+        let dialog = adw::Dialog::builder().title("Master password").build();
+        let password = kit::password();
+        let field = kit::field(&kit::label("Master password", "fl"), &password);
+        let problem = kit::problem();
+        let cancel = kit::button("Cancel", "ghost");
+        setup::close_on_click(&cancel, &dialog);
+        let next = kit::button("Continue", "primary");
+        let actions = kit::row(8, &[kit::spacer().upcast_ref(), cancel.upcast_ref(), next.upcast_ref()]);
+        let reason = kit::wrapped(reason, "");
+        let form = kit::column(16, &[reason.upcast_ref(), field.upcast_ref(), problem.upcast_ref(), actions.upcast_ref()]);
+        let busy = setup::busy_form(&dialog, &form);
+        dialog.set_default_widget(Some(&next));
+        let then = Rc::new(then);
+        let (sheet, input) = (dialog.downgrade(), password.clone());
+        next.connect_clicked(move |_| {
+            if input.text().is_empty() {
+                return;
+            }
+            let (sheet, input, then) = (sheet.clone(), input.clone(), Rc::clone(&then));
+            let (busy, problem) = (busy.clone(), problem.clone());
+            glib::spawn_future_local(async move {
+                let request = Request::Unlock { password: Some(kit::text(&input)) };
+                let result = busy.run("Checking…", daemon::send(request)).await;
+                let Some(sheet) = sheet.upgrade() else { return };
+                match result {
+                    Ok(Reply::Done | Reply::Unchanged) => {
+                        sheet.force_close();
+                        then();
+                    }
+                    Ok(_) => kit::show_problem(&problem, "envault couldn’t check the password."),
+                    Err(error) => {
+                        kit::show_problem(&problem, &kit::password_problem(&error));
+                        kit::retry(&input);
+                    }
+                }
+            });
+        });
+        dialog.present(Some(&self.window));
+        password.grab_focus();
     }
 
     /// The mode that a new secret of this name starts with.

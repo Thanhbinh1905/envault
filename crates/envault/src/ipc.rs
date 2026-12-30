@@ -1,5 +1,5 @@
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     ffi::OsString,
     fs::File,
     io::{self, IoSlice, IoSliceMut, Read, Write},
@@ -70,6 +70,9 @@ pub enum Request {
         #[serde(skip_serializing_if = "Option::is_none")]
         value: Option<Secret>,
         mode: Option<Mode>,
+        /// Whether the app asks for the master password before it shows or copies the value.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reprompt: Option<bool>,
         password: Option<Secret>,
         new_password: Option<Secret>,
     },
@@ -197,7 +200,11 @@ pub enum Reply {
     Names(Vec<(String, Mode)>),
     /// The answer to `List` when every name is blocked.
     AllBlocked,
-    Items(BTreeMap<String, Item>),
+    Items {
+        items: BTreeMap<String, Item>,
+        /// The secrets whose value the app shows only after the master password.
+        reprompt: BTreeSet<String>,
+    },
     /// The secrets that the change blocked.
     ItemSaved {
         blocked: Vec<String>,

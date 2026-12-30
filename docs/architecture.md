@@ -119,7 +119,7 @@ The app is in `crates/envault-gui/src`. It uses the core as a library:
 | Files | Content |
 |---|---|
 | `app.rs`, `sign_in.rs`, `tray.rs` | Signing in and out, and the tray icon |
-| `window.rs`, `tree.rs`, `secret.rs`, `settings.rs` | The list, the dialog of a secret and the settings |
+| `window.rs`, `tree.rs`, `secret.rs`, `item.rs`, `settings.rs` | The list, the dialogs of a secret and of an item, and the settings |
 | `popup.rs` | The approval popup, which runs as its own process |
 | `daemon.rs`, `kit.rs` | Requests to the daemon, and shared widgets with the style in `data/` |
 

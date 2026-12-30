@@ -4,6 +4,7 @@
 mod app;
 mod connect;
 mod daemon;
+mod item;
 mod kit;
 mod moving;
 mod popup;
