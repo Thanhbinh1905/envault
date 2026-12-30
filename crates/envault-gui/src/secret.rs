@@ -45,6 +45,8 @@ pub struct Dialog {
     name: Name,
     /// "Store in" for a new secret: This computer, then the server vaults.
     store: gtk::DropDown,
+    /// The choice that a typed vault name replaced.
+    store_before_name: Cell<Option<u32>>,
     vaults: Vec<String>,
     saved_as: gtk::Label,
     value: gtk::PasswordEntry,
@@ -101,6 +103,7 @@ impl Dialog {
         let this = Rc::new(Self {
             app: Rc::clone(app),
             store: gtk::DropDown::from_strings(&places),
+            store_before_name: Cell::new(None),
             vaults,
             saved_as: kit::wrapped("", "dim caption"),
             dialog: dialog.build(),
@@ -291,7 +294,10 @@ impl Dialog {
                     // A name that starts with a vault's goes there, so the choice says so.
                     let first = field.text().trim().split_once('/').map(|(first, _)| first.to_owned());
                     if let Some(at) = this.vaults.iter().position(|vault| Some(vault) == first.as_ref()) {
+                        this.store_before_name.set(this.store_before_name.get().or(Some(this.store.selected())));
                         this.store.set_selected(at as u32 + 1);
+                    } else if let Some(before) = this.store_before_name.take() {
+                        this.store.set_selected(before);
                     }
                     kit::show_problem(&this.problem, "");
                     if !this.chose_mode.get() {

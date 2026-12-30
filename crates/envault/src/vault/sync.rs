@@ -699,10 +699,12 @@ impl Sync {
             .iter()
             .map(|(_, new, _)| new.clone())
             .collect();
+        // Secret names and item prefixes: what another computer must not have changed meanwhile.
         let sources: Vec<_> = moved
             .secrets
             .iter()
             .map(|(old, _, _)| old.clone())
+            .chain(moved.items.iter().map(|(old, _, _)| old.clone()))
             .collect();
         match to {
             Some(name) => {
@@ -755,7 +757,7 @@ impl Sync {
             ))
             .into());
         }
-        Ok(Reply::Moved(sources.len()))
+        Ok(Reply::Moved(targets.len()))
     }
 }
 
@@ -839,7 +841,7 @@ impl Moved {
         for (_, new, item) in &self.items {
             if target.items.get(new).is_some_and(|there| there != item) {
                 return Err(Error::needs_fix(format!(
-                    "{new} already is another item. Nothing was moved."
+                    "{new} already is another item. Nothing was moved. If it is the older copy, remove it with `envault item {new} --remove`."
                 )));
             }
             target.items.insert(new.clone(), item.clone());

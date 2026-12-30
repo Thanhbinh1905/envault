@@ -377,8 +377,7 @@ impl Main {
         self.items.replace(items);
         self.settings.load().await?;
         // Only the local vault needs a backup, the server keeps the history of the others.
-        let is_local = |(path, _): &(String, Mode)| !vaults.iter().any(|(vault, _)| path.split('/').next() == Some(vault));
-        self.settings_indicator.set_visible(secrets.iter().any(is_local) && self.settings.backup_is_stale());
+        self.settings_indicator.set_visible(local_count(&secrets, &vaults) > 0 && self.settings.backup_is_stale());
         let has_same_vaults = *self.vaults.borrow() == vaults;
         let is_same = has_same_vaults && *self.secrets.borrow() == secrets && *self.held.borrow() == held;
         if is_same && self.rows.borrow().is_some() {
@@ -423,8 +422,9 @@ impl Main {
         });
     }
 
+    /// The secrets of this computer's own vault, which a restore replaces.
     pub fn secret_count(&self) -> usize {
-        self.secrets.borrow().len()
+        local_count(&self.secrets.borrow(), &self.vaults.borrow())
     }
 
     pub fn held(&self, path: &str) -> Vec<Mapping> {
@@ -678,6 +678,11 @@ impl Main {
 }
 
 /// A name that gives way to the controls beside it.
+fn local_count(secrets: &[(String, Mode)], vaults: &[(String, SyncState)]) -> usize {
+    let is_local = |(path, _): &&(String, Mode)| !vaults.iter().any(|(vault, _)| path.split('/').next() == Some(vault));
+    secrets.iter().filter(is_local).count()
+}
+
 fn heading(text: &str) -> gtk::Label {
     let label = kit::label(text, "pfx");
     label.set_ellipsize(pango::EllipsizeMode::End);
