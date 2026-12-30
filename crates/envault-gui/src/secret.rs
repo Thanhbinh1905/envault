@@ -480,10 +480,15 @@ impl Dialog {
             name: name.clone(),
             value: value.clone(),
             mode,
-            password: password.filter(|_| !is_new),
+            password,
             new_password: None,
         };
-        match self.app.send(set).await? {
+        let mut reply = self.app.send(|password| set(password.filter(|_| !is_new))).await?;
+        // A server vault also needs the password for a new name.
+        if is_new && matches!(reply, Reply::Need(Need::Password)) {
+            reply = self.app.send(set).await?;
+        }
+        match reply {
             Reply::Done | Reply::Replaced => {}
             Reply::Need(Need::PasswordToReplace) => {
                 return Err(Error::needs_fix(format!("{name} already exists. Open it in the list to change it")));

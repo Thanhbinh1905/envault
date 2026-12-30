@@ -455,7 +455,7 @@ fn list() -> Result<()> {
     let Reply::Names(names) = Prompt::terminal().request(|_| Request::List)? else {
         return Err(Error::version_mismatch());
     };
-    if let Ok(Reply::SyncStatus(vaults)) = client::request(&Request::SyncStatus) {
+    if let Ok(Reply::SyncStatus(vaults)) = client::request(&Request::SyncStatus { wait: false }) {
         for (name, state) in vaults {
             if state == SyncState::Refused {
                 client::warn_refused(&name);
@@ -526,7 +526,7 @@ fn sync(address: Option<String>, computer: Option<String>, refresh: Option<Strin
             server_password: answers.server_password.clone(),
         })?
     } else {
-        prompt.request(|_| Request::SyncStatus)?
+        prompt.request(|_| Request::SyncStatus { wait: true })?
     };
     match reply {
         Reply::Connected(name) => print(&format!("Connected {name}.\n")),
@@ -714,9 +714,14 @@ impl Prompt {
                     answers.password_to_replace =
                         Some(self.ask("Master password to replace the stored value")?);
                 }
-                Reply::Need(Need::NewPassword) => answers.new_password = Some(self.ask_new()?),
+                Reply::Need(Need::NewPassword) => {
+                    answers.new_password = Some(self.ask_new("master password")?);
+                }
                 Reply::Need(Need::ServerPassword) if answers.server_password.is_none() => {
                     answers.server_password = Some(self.ask("Server vault password")?);
+                }
+                Reply::Need(Need::NewServerPassword) if answers.server_password.is_none() => {
+                    answers.server_password = Some(self.ask_new("server vault password")?);
                 }
                 Reply::Need(Need::VaultName) if answers.vault_name.is_none() => {
                     self.check()?;
@@ -740,13 +745,14 @@ impl Prompt {
         Ok(password)
     }
 
-    fn ask_new(&self) -> Result<Secret> {
-        let password =
-            self.ask("New master password (12+ characters from three unrelated words)")?;
+    fn ask_new(&self, kind: &str) -> Result<Secret> {
+        let password = self.ask(&format!(
+            "New {kind} (12+ characters from three unrelated words)"
+        ))?;
         if password.chars().count() < 12 {
-            return Err(Error::needs_fix(
-                "the master password needs at least 12 characters. Use three unrelated words.",
-            ));
+            return Err(Error::needs_fix(format!(
+                "the {kind} needs at least 12 characters. Use three unrelated words."
+            )));
         }
         if password != self.ask("Repeat the new password")? {
             return Err(Error::needs_fix(

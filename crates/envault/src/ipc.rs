@@ -103,7 +103,10 @@ pub enum Request {
         change: Option<Setting>,
         password: Option<Secret>,
     },
-    SyncStatus,
+    SyncStatus {
+        /// Waits for the first check of each server since the vault opened.
+        wait: bool,
+    },
     Connect {
         address: Secret,
         computer: String,
@@ -235,6 +238,8 @@ pub enum Need {
     PasswordToReplace,
     NewPassword,
     ServerPassword,
+    /// The server is empty, so this password creates its vault.
+    NewServerPassword,
     VaultName,
 }
 

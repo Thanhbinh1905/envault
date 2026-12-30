@@ -347,7 +347,7 @@ impl Vault {
             Request::Approvals => self.approvals(),
             Request::Revoke { name } => self.revoke(&name),
             Request::Start { .. }
-            | Request::SyncStatus
+            | Request::SyncStatus { .. }
             | Request::Connect { .. }
             | Request::Refresh { .. }
             | Request::Pending

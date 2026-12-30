@@ -19,12 +19,14 @@ use crate::{
 };
 
 const CHECK_INTERVAL: Duration = Duration::from_secs(180);
+const FIRST_CHECK_WAIT: Duration = Duration::from_secs(5);
 
 #[derive(Clone)]
 pub(super) struct View {
     revision: Option<String>,
     pub(super) content: Option<Arc<Content>>,
     pub(super) state: SyncState,
+    is_checked: bool,
 }
 
 pub(crate) struct Sync {
@@ -92,7 +94,12 @@ impl Sync {
         attachment: &[u8],
     ) -> (Reply, Vec<u8>) {
         let result = match request {
-            Request::SyncStatus => return (shared.broker().vault.sync_status(), Vec::new()),
+            Request::SyncStatus { wait } => {
+                if wait {
+                    wait_for_first_checks(shared);
+                }
+                return (shared.broker().vault.sync_status(), Vec::new());
+            }
             Request::Connect {
                 address,
                 computer,
@@ -187,25 +194,35 @@ impl Sync {
         };
         let repo = Repo::new(&self.root, &id)?;
         repo.connect(&target, computer)?;
-        let fetched = repo.fetch();
+        let mut fetched = repo.fetch();
+        let is_removed = fetched == Err(SyncState::Removed);
+        if is_removed {
+            shared.broker().vault.check_session(session)?;
+            repo.repair_access(&target, computer)?;
+        }
         if let Some(name) = connected {
-            if fetched != Err(SyncState::Removed) {
+            if !is_removed {
                 return Err(Error::needs_fix(format!(
                     "{name} is already connected. Use `envault sync --refresh {name}` to check it."
                 ))
                 .into());
             }
-            shared.broker().vault.check_session(session)?;
-            repo.repair_access(&target, computer)?;
             drop(_guard);
             self.refresh(shared, &name, None, None, false)?;
             return Ok(Reply::Connected(name));
+        }
+        if is_removed {
+            fetched = repo.fetch();
         }
         let head = fetched.map_err(|state| state_error("server vault", state))?;
         if head.is_none() && repo.accepted()?.is_some() {
             return Err(state_error("server vault", SyncState::Refused).into());
         }
-        let server_password = server_password.ok_or(Reply::Need(Need::ServerPassword))?;
+        let server_password = server_password.ok_or(Reply::Need(if head.is_some() {
+            Need::ServerPassword
+        } else {
+            Need::NewServerPassword
+        }))?;
         let content = match &head {
             Some(head) => decode(&repo, head, &server_password, None)?,
             None => {
@@ -345,6 +362,7 @@ impl Sync {
                 name,
                 View {
                     state: SyncState::Current,
+                    is_checked: true,
                     ..view
                 },
             );
@@ -393,7 +411,16 @@ impl Sync {
                 | Request::Import { password, .. } => password,
                 _ => return Err(Error::version_mismatch().into()),
             };
-            let open = vault.authorized(password.clone(), Need::Password)?;
+            let need = match &request {
+                Request::Set { name, .. }
+                | Request::Save {
+                    name,
+                    value: Some(_),
+                    ..
+                } if vault.existing()?.entry(name).is_some() => Need::PasswordToReplace,
+                _ => Need::Password,
+            };
+            let open = vault.authorized(password.clone(), need)?;
             let view = open.servers.get(name).cloned();
             (vault.session, view)
         };
@@ -484,6 +511,7 @@ impl Vault {
                         revision: None,
                         content: None,
                         state: SyncState::Refused,
+                        is_checked: true,
                     },
                 };
                 (name.clone(), view)
@@ -577,6 +605,20 @@ impl Vault {
     }
 }
 
+fn wait_for_first_checks(shared: &Shared) {
+    let deadline = Instant::now() + FIRST_CHECK_WAIT;
+    while Instant::now() < deadline
+        && shared
+            .broker()
+            .vault
+            .open
+            .as_ref()
+            .is_some_and(|open| open.servers.values().any(|view| !view.is_checked))
+    {
+        thread::sleep(Duration::from_millis(50));
+    }
+}
+
 fn cached_view(repo: &Repo, name: &str, password: &Secret) -> View {
     let revision = repo.accepted().ok().flatten();
     let closed = repo.password_needed().unwrap_or(true);
@@ -597,6 +639,7 @@ fn cached_view(repo: &Repo, name: &str, password: &Secret) -> View {
         revision,
         content,
         state,
+        is_checked: false,
     }
 }
 
@@ -605,6 +648,7 @@ fn current(revision: String, content: Arc<Content>) -> View {
         revision: Some(revision),
         content: Some(content),
         state: SyncState::Current,
+        is_checked: true,
     }
 }
 
@@ -642,6 +686,7 @@ fn failed(
     state: SyncState,
 ) -> std::result::Result<View, Reply> {
     view.state = state;
+    view.is_checked = true;
     install_view(shared, session, name, view)
 }
 
