@@ -364,9 +364,9 @@ impl Open {
             rest.strip_prefix("default/").unwrap_or(rest).to_owned()
         };
         let wanted = bare(name);
-        let (found, _) = self
-            .secrets()
-            .find(|(other, _)| *other != name && bare(other) == wanted)?;
+        let (found, _) = self.secrets().find(|(other, entry)| {
+            entry.mode != Mode::Blocked && *other != name && bare(other) == wanted
+        })?;
         Some(Error::needs_fix(format!(
             "{name} is not in the vault. {found} is."
         )))
