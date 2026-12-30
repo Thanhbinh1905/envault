@@ -146,7 +146,10 @@ impl Main {
             };
             if row.is_expandable() {
                 row.set_expanded(!row.is_expanded());
-            } else if let Some(node) = node(&row) {
+            } else if let Some(node) = node(&row)
+                && matches!(node.kind, Kind::Secret(_))
+            {
+                // An empty vault row is not expandable either.
                 Dialog::show(&main.app, &node.path, main.mode(&node.path), &main.held(&node.path));
             }
         });

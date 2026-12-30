@@ -646,7 +646,7 @@ impl Sync {
         to: Option<&str>,
         password: Option<Secret>,
     ) -> Outcome {
-        let (session, from, from_base, to_base) = {
+        let (session, from) = {
             let mut broker = shared.broker();
             let vault = &mut broker.vault;
             let open = vault.authorized(password, Need::Password)?;
@@ -659,9 +659,7 @@ impl Sync {
                 .split('/')
                 .next()
                 .filter(|first| open.content.server_passwords.contains_key(*first));
-            let shown = |name: Option<&str>| open.servers.get(name?)?.content.clone();
-            let (from_base, to_base) = (shown(from), shown(to));
-            (vault.session, from.map(str::to_owned), from_base, to_base)
+            (vault.session, from.map(str::to_owned))
         };
         // Both servers must be reachable before anything changes.
         for name in [from.as_deref(), to].into_iter().flatten() {
@@ -673,7 +671,7 @@ impl Sync {
                 return Err(state_error(name, view.state).into());
             }
         }
-        let moved = {
+        let (moved, from_base, to_base) = {
             let mut broker = shared.broker();
             let open = broker.vault.live(session)?;
             let source = match &from {
@@ -691,7 +689,8 @@ impl Sync {
             if from.as_deref() == to {
                 return Err(Error::needs_fix(format!("{what} is already there")).into());
             }
-            moved
+            let shown = |name: Option<&str>| open.servers.get(name?)?.content.clone();
+            (moved, shown(from.as_deref()), shown(to))
         };
         let targets: Vec<_> = moved.0.iter().map(|(_, new, _)| new.clone()).collect();
         let sources: Vec<_> = moved.0.iter().map(|(old, _, _)| old.clone()).collect();
@@ -726,6 +725,9 @@ impl Sync {
                 let mut broker = shared.broker();
                 let vault = &mut broker.vault;
                 match vault.live(session) {
+                    Ok(open) if !moved.is_in(&open.content) => Err(Reply::Failed(
+                        Error::still_waiting("it changed during the move."),
+                    )),
                     Ok(_) => vault
                         .change(|content| moved.remove(content))
                         .map(|()| Reply::Done),
@@ -739,7 +741,7 @@ impl Sync {
                 _ => "the vault locked".to_owned(),
             };
             return Err(Error::still_waiting(format!(
-                "{what} was copied but not removed from where it was: {reason} Move it again to finish."
+                "{what} was copied but not removed from where it was: {reason} To finish, move it again; delete the copy first if the values differ."
             ))
             .into());
         }
@@ -770,8 +772,18 @@ impl Moved {
                 None => full_name(bare),
             }
         };
-        let is_exact = source.secrets.contains_key(what);
         let prefix = what.trim_end_matches('/');
+        let full = full_name(what);
+        // A bare name means `default/`, as in every other command, unless it names a prefix.
+        let what = match source
+            .secrets
+            .keys()
+            .any(|name| name == what || under(prefix, name))
+        {
+            true => what,
+            false => &full,
+        };
+        let is_exact = source.secrets.contains_key(what);
         let is_wanted = |name: &str| {
             if is_exact {
                 name == what
@@ -802,6 +814,11 @@ impl Moved {
             target.secrets.insert(new.clone(), entry.clone());
         }
         Ok(Reply::Done)
+    }
+
+    fn is_in(&self, source: &Content) -> bool {
+        let is_same = |(old, _, entry): &(_, _, _)| source.secrets.get(old) == Some(entry);
+        self.0.iter().all(is_same)
     }
 
     fn remove(&self, source: &mut Content) {

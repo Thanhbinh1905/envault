@@ -434,8 +434,14 @@ impl Dialog {
                 let typed = entry.text();
                 let typed = typed.trim();
                 let path = self.path();
-                self.saved_as.set_label(&format!("Saved as {path}"));
-                self.saved_as.set_visible(!typed.is_empty() && self.chosen_vault().is_some() && path != typed);
+                // A name that starts with a vault's goes there, so there is nothing to choose.
+                let named = self.vaults.iter().find(|vault| typed.starts_with(&format!("{vault}/")));
+                self.store.set_sensitive(named.is_none());
+                self.saved_as.set_label(&match named {
+                    Some(vault) => format!("Goes to {vault}, because the name starts with {vault}/"),
+                    None => format!("Saved as {path}"),
+                });
+                self.saved_as.set_visible(named.is_some() || !typed.is_empty() && self.chosen_vault().is_some() && path != typed);
                 !typed.is_empty() && self.has_new_value()
             }
         };
