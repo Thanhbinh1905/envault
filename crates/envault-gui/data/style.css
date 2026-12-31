@@ -105,7 +105,7 @@ dialog.alert .heading-bin label { font-family: "Gentium", "Gentium Basic", "Gent
 .ev popover.menu > arrow { background: @ev_dlg; border: 1px solid @ev_edge; }
 .sec .foot { padding: 10px 26px 18px; }
 .sec checkbutton check { border: 1px solid @ev_edge; background: @ev_inp; box-shadow: none; }
-.sec checkbutton check:checked { background: @ev_calmb; border-color: @ev_calmb; color: @ev_calmf; }
+.sec checkbutton check:checked, .sec checkbutton check:indeterminate { background: @ev_calmb; border-color: @ev_calmb; color: @ev_calmf; }
 .sec .text { background: @ev_inp; border-bottom: 1px solid @ev_edge; }
 .sec .text:focus-within { border-bottom: 2px solid @ev_calm; }
 .sec textview, .sec textview text { background: transparent; color: @ev_ink; }

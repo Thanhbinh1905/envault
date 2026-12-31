@@ -307,7 +307,8 @@ impl Form {
             }
         }
         let this = Rc::downgrade(self);
-        self.check.connect_toggled(move |_| {
+        self.check.connect_toggled(move |check| {
+            check.set_inconsistent(false);
             if let Some(this) = this.upgrade() {
                 this.update();
             }
@@ -365,7 +366,14 @@ impl Form {
 
     fn snapshot(&self) -> Vec<Secret> {
         let mut texts: Vec<_> = self.inputs.iter().map(Input::text).collect();
-        texts.push(Secret::new(if self.check.is_active() { "checked".into() } else { String::new() }));
+        let check = if self.check.is_inconsistent() {
+            "mixed"
+        } else if self.check.is_active() {
+            "checked"
+        } else {
+            ""
+        };
+        texts.push(Secret::new(check.into()));
         texts
     }
 
@@ -392,7 +400,8 @@ impl Form {
         }
         let at = self.inputs.len();
         if draft.typed[at] != draft.saved[at] {
-            self.check.set_active(!draft.typed[at].is_empty());
+            self.check.set_active(draft.typed[at].as_str() == "checked");
+            self.check.set_inconsistent(draft.typed[at].as_str() == "mixed");
         }
         self.update();
     }
@@ -404,6 +413,7 @@ impl Form {
             let prefix = this.prefix.borrow().clone().unwrap_or_default();
             let Some(main) = this.app.main() else { return };
             let mut failed = None;
+            let mut marks = Vec::new();
             for (at, (field, ..)) in fields(this.kind).iter().enumerate() {
                 let path = format!("{prefix}/{field}");
                 if !main.has(&path) {
@@ -413,10 +423,11 @@ impl Form {
                     Ok(value) => this.inputs[FIELDS + at].set(&value),
                     Err(error) => failed = Some(error),
                 }
-                if main.reprompt(&path) {
-                    this.check.set_active(true);
-                }
+                marks.push(main.reprompt(&path));
             }
+            // The box is mixed when only some fields ask, and ticking it then marks all of them.
+            this.check.set_active(!marks.is_empty() && !marks.contains(&false));
+            this.check.set_inconsistent(marks.contains(&true) && marks.contains(&false));
             this.saved.replace(this.snapshot());
             // Saving a form that lacks a field could lose it, so then it stays off.
             this.controls.set_sensitive(failed.is_none());
