@@ -585,7 +585,12 @@ impl Form {
             if !matches!(reply, Reply::Done | Reply::Replaced) {
                 return Err(Error::needs_fix(format!("{name} already exists. Open it in the list to change it")));
             }
-            self.saved.borrow_mut()[at] = typed[at].clone();
+            let mut saved = self.saved.borrow_mut();
+            saved[at] = typed[at].clone();
+            // A save that stops here leaves the fields with different marks, so a retry marks all.
+            if is_marked {
+                saved[check] = Secret::new("mixed".into());
+            }
         }
         Ok(prefix)
     }
