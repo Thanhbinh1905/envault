@@ -376,7 +376,7 @@ impl Form {
     fn update(&self) {
         let is_changed = self.is_changed();
         self.dialog.set_can_close(!is_changed && !self.is_busy.get());
-        self.save.set_sensitive(is_changed && !self.is_busy.get());
+        self.save.set_sensitive(is_changed && !self.is_busy.get() && self.controls.get_sensitive());
         self.close.set_sensitive(!self.is_busy.get());
         if self.prefix.borrow().is_some() {
             self.close.set_label(if is_changed { "Discard" } else { "Close" });
@@ -403,6 +403,7 @@ impl Form {
         glib::spawn_future_local(async move {
             let prefix = this.prefix.borrow().clone().unwrap_or_default();
             let Some(main) = this.app.main() else { return };
+            let mut failed = None;
             for (at, (field, ..)) in fields(this.kind).iter().enumerate() {
                 let path = format!("{prefix}/{field}");
                 if !main.has(&path) {
@@ -410,19 +411,24 @@ impl Form {
                 }
                 match window::value(&this.app, &path).await {
                     Ok(value) => this.inputs[FIELDS + at].set(&value),
-                    // Saving a form that lacks a field would delete it.
-                    Err(error) => return this.fail(&error),
+                    Err(error) => failed = Some(error),
                 }
                 if main.reprompt(&path) {
                     this.check.set_active(true);
                 }
             }
             this.saved.replace(this.snapshot());
-            this.controls.set_sensitive(true);
-            this.close.grab_focus();
+            // Saving a form that lacks a field could lose it, so then it stays off.
+            this.controls.set_sensitive(failed.is_none());
             match draft {
                 Some(draft) => this.apply(&draft),
                 None => this.update(),
+            }
+            match failed {
+                Some(error) => this.fail(&error),
+                None => {
+                    this.close.grab_focus();
+                }
             }
         });
     }
