@@ -695,7 +695,10 @@ impl Main {
                 expander.set_hexpand(true);
                 let prefix = node.path.trim_end_matches('/');
                 if let Some(item) = self.item(prefix) {
-                    line.append(&kit::label(item::kind_text(item.kind), "mode"));
+                    let kind = kit::label(item::kind_text(item.kind), "mode");
+                    // A shortened name ends right before it, next to the count.
+                    kind.set_margin_start(8);
+                    line.append(&kind);
                     let button = kit::button("Open", "link");
                     kit::set_name(&button, &format!("Open the {} {prefix}", item::noun(item.kind)));
                     button.set_focus_on_click(false);
