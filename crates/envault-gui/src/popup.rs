@@ -37,10 +37,7 @@ struct Popup {
     /// An answer is on its way.
     has_answer: Cell<bool>,
     is_denied: Cell<bool>,
-    /// When the User could first see the question with the focus on the popup.
-    focused_at: Cell<Option<Duration>>,
-    /// An ignored key repeats while it is held, so it stays ignored until its release.
-    is_ignoring: Cell<bool>,
+    focused_at: FocusedAt,
     ask: RefCell<Option<Rc<Ask>>>,
 }
 
@@ -51,6 +48,46 @@ struct Ask {
     problem: gtk::Label,
     allow: gtk::Button,
     allow_text: gtk::Label,
+}
+
+/// When the User could first see the question with the focus on the window.
+pub type FocusedAt = Rc<Cell<Option<Duration>>>;
+
+/// Esc refuses. A key that presses a button is ignored in the first second after the focus.
+pub fn guard_keys(window: &gtk::Window, focused_at: &FocusedAt, escape: impl Fn() + 'static) {
+    let keys = gtk::EventControllerKey::new();
+    keys.set_propagation_phase(gtk::PropagationPhase::Capture);
+    // An ignored key repeats while it is held, so it stays ignored until its release.
+    let is_ignoring = Rc::new(Cell::new(false));
+    let (ignoring, focused, weak) = (Rc::clone(&is_ignoring), Rc::clone(focused_at), window.downgrade());
+    keys.connect_key_pressed(move |_, key, _, _| {
+        if key == gdk::Key::Escape {
+            escape();
+            return glib::Propagation::Stop;
+        }
+        let is_too_early = focused.get().is_none_or(|at| now().saturating_sub(at) < TOO_EARLY);
+        let presses = weak.upgrade().is_some_and(|window| presses_button(&window, key));
+        if presses && (ignoring.get() || is_too_early) {
+            ignoring.set(true);
+            return glib::Propagation::Stop;
+        }
+        glib::Propagation::Proceed
+    });
+    keys.connect_key_released(move |_, _, _, _| is_ignoring.set(false));
+    window.add_controller(keys);
+    let focused_at = Rc::clone(focused_at);
+    window.connect_is_active_notify(move |window| {
+        focused_at.set(window.is_active().then(now));
+    });
+}
+
+fn presses_button(window: &gtk::Window, key: gdk::Key) -> bool {
+    use gdk::Key;
+    match key {
+        Key::Return | Key::KP_Enter | Key::ISO_Enter => true,
+        Key::space | Key::KP_Space => GtkWindowExt::focus(window).is_some_and(|focus| focus.is::<gtk::Button>()),
+        _ => false,
+    }
 }
 
 pub fn run(id: u64) -> glib::ExitCode {
@@ -89,31 +126,11 @@ impl Popup {
             window: kit::class(window, "pop"),
             has_answer: Cell::new(false),
             is_denied: Cell::new(false),
-            focused_at: Cell::default(),
-            is_ignoring: Cell::default(),
+            focused_at: FocusedAt::default(),
             ask: RefCell::default(),
         });
-        let keys = gtk::EventControllerKey::new();
-        keys.set_propagation_phase(gtk::PropagationPhase::Capture);
         let this = Rc::clone(&popup);
-        keys.connect_key_pressed(move |_, key, _, _| {
-            if key == gdk::Key::Escape {
-                this.deny();
-                return glib::Propagation::Stop;
-            }
-            if this.presses_button(key) && (this.is_ignoring.get() || this.is_too_early()) {
-                this.is_ignoring.set(true);
-                return glib::Propagation::Stop;
-            }
-            glib::Propagation::Proceed
-        });
-        let this = Rc::clone(&popup);
-        keys.connect_key_released(move |_, _, _, _| this.is_ignoring.set(false));
-        popup.window.add_controller(keys);
-        let this = Rc::clone(&popup);
-        popup.window.connect_is_active_notify(move |window| {
-            this.focused_at.set(window.is_active().then(now));
-        });
+        guard_keys(&popup.window, &popup.focused_at, move || this.deny());
         let this = Rc::clone(&popup);
         popup.window.connect_close_request(move |_| {
             this.deny();
@@ -126,20 +143,6 @@ impl Popup {
             let _ = writeln!(stdout, "open").and_then(|()| stdout.flush());
         });
         popup
-    }
-
-    fn presses_button(&self, key: gdk::Key) -> bool {
-        use gdk::Key;
-        match key {
-            Key::Return | Key::KP_Enter | Key::ISO_Enter => true,
-            Key::space | Key::KP_Space => GtkWindowExt::focus(&self.window).is_some_and(|focus| focus.is::<gtk::Button>()),
-            _ => false,
-        }
-    }
-
-    fn is_too_early(&self) -> bool {
-        let focused_at = self.focused_at.get();
-        focused_at.is_none_or(|focused_at| now().saturating_sub(focused_at) < TOO_EARLY)
     }
 
     /// Shows the question as it stands now, or ends when it is no longer open.
@@ -349,7 +352,7 @@ fn reach(question: &Question, secrets: &[(String, Mode)]) -> Option<String> {
     Some(format!("Allow lets every command use {what} until the vault locks."))
 }
 
-fn key_button(text: &gtk::Label, key: &str, classes: &str) -> gtk::Button {
+pub fn key_button(text: &gtk::Label, key: &str, classes: &str) -> gtk::Button {
     let cap = kit::label(key, "cap");
     cap.set_valign(gtk::Align::Center);
     let line = kit::row(10, &[text.upcast_ref(), cap.upcast_ref()]);

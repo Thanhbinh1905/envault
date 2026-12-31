@@ -17,6 +17,7 @@ envault prevents accidents. It does not stop a hostile program that runs as your
 
 - A command that you allow gets the real values and can store or send them.
 - `run` masks values as `***` only when its output goes to a pipe or a file. It misses encoded values and those shorter than 8 characters.
+- A login that the browser extension fills can be read by the page and by any program that controls the browser.
 - Enter means Allow, so a request that opens while you type can be allowed by accident.
 - If you forget the master password, the vault cannot be opened.
 
@@ -94,6 +95,26 @@ Open envault from your applications menu, or run `envault-gui`.
 
 <p align="center">
   <img src="assets/screenshots/app.png" alt="The envault window with a tree of secrets and their ask modes" width="720">
+</p>
+
+## Fill logins in Chromium
+
+The extension fills a [login](docs/reference.md#items) into an `https` page after you allow it in an envault window. It holds nothing itself. It needs the app, and Chromium or Google Chrome 127 or newer. A Snap or Flatpak browser cannot start the app.
+
+Load it once:
+
+1. Open `chrome://extensions` and turn on **Developer mode**.
+2. Choose **Load unpacked** and pick `/usr/share/envault/extension` from the `.deb`, or `~/.local/share/envault-extension` from a script install. In the file chooser, Ctrl+L lets you type the path.
+3. Pin **envault** from the extensions menu of the toolbar.
+
+To fill a page:
+
+1. Give a login the site's address as its website in the app.
+2. On the sign-in page, click the envault icon or press Alt+Shift+L.
+3. In the envault window, pick the login and choose **Allow**. A locked vault asks for the master password first.
+
+<p align="center">
+  <img src="assets/screenshots/fill-window.png" alt="The envault window that asks which login to fill, with the vault of each" width="480">
 </p>
 
 ## Agents

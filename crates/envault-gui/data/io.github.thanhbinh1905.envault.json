@@ -1,0 +1,7 @@
+{
+  "name": "io.github.thanhbinh1905.envault",
+  "description": "Fill a login from envault",
+  "path": "/usr/bin/envault-gui",
+  "type": "stdio",
+  "allowed_origins": ["chrome-extension://dkefdihmmfdccegfhmaignjclhnngbmm/"]
+}

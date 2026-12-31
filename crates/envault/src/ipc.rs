@@ -107,6 +107,15 @@ pub enum Request {
         to: Option<String>,
         password: Option<Secret>,
     },
+    /// The logins of the `https` page at `url`.
+    Logins {
+        url: String,
+    },
+    /// One login of that page, after the User picked and allowed it.
+    Fill {
+        prefix: String,
+        url: String,
+    },
     Approvals,
     Revoke {
         name: String,
@@ -217,6 +226,7 @@ pub enum Reply {
         blocked: Vec<String>,
     },
     Value(Secret),
+    Logins(Vec<Login>),
     /// The first reply to a `Start` that waits for approval of these secrets.
     Asking(Vec<String>),
     /// Environment variables and their values.
@@ -262,6 +272,16 @@ pub enum Reply {
     },
     Need(Need),
     Failed(Error),
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct Login {
+    pub prefix: String,
+    pub title: String,
+    /// Masked: the full one leaves the daemon only with `Fill`.
+    pub username: Secret,
+    /// The app asks for the master password before it fills this login.
+    pub reprompt: bool,
 }
 
 #[derive(Serialize, Deserialize)]

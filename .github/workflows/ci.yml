@@ -19,8 +19,8 @@ jobs:
         shell: bash
         run: |
           lines=$(find crates/envault/src -name '*.rs' -exec cat {} + | grep -c '[^[:space:]]')
-          echo "$lines production lines, ceiling 7891"
-          test "$lines" -le 7891
+          echo "$lines production lines, ceiling 8042"
+          test "$lines" -le 8042
   server:
     runs-on: ubuntu-latest
     permissions:
@@ -71,8 +71,8 @@ jobs:
         shell: bash
         run: |
           lines=$(find crates/envault-gui/src -name '*.rs' -exec cat {} + | grep -c '[^[:space:]]')
-          echo "$lines lines, ceiling 6058"
-          test "$lines" -le 6058
+          echo "$lines lines, ceiling 6482"
+          test "$lines" -le 6482
       - run: scripts/package.sh
       - name: install the .deb in clean Ubuntu 24.04
         run: |
@@ -85,6 +85,9 @@ jobs:
             grep -F "As the account that installed it, run sh /usr/share/envault/install.sh --remove so the packaged commands can take precedence." /tmp/install.log
             grep -F "Then sign in through the app, or run envault import, envault set, or envault restore to set up the daemon again." /tmp/install.log
             test -f /usr/share/envault/SKILL.md
+            test -f /usr/share/envault/extension/manifest.json
+            test -f /etc/chromium/native-messaging-hosts/io.github.thanhbinh1905.envault.json
+            test -f /etc/opt/chrome/native-messaging-hosts/io.github.thanhbinh1905.envault.json
             envault --version
             envault-gui --version
             HOME=/home/example sh /usr/share/envault/install.sh --remove
@@ -98,6 +101,8 @@ jobs:
           ENVAULT_RELEASE_BASE="file://$PWD/dist" sh < install.sh
           "$HOME/.local/bin/envault-gui" --version
           desktop-file-validate "$HOME/.local/share/applications/io.github.thanhbinh1905.envault.desktop"
+          test -f "$HOME/.local/share/envault-extension/manifest.json"
+          grep -F "$HOME/.local/bin/envault-gui" "$HOME/.config/chromium/NativeMessagingHosts/io.github.thanhbinh1905.envault.json"
       - name: headless script install and removal keep the vault
         run: |
           export HOME="$RUNNER_TEMP/headless"

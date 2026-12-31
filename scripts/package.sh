@@ -24,13 +24,13 @@ if [ "$package" = envault ]; then
 fi
 if [ "$package" = envault-gui ]; then
   id=io.github.thanhbinh1905.envault
-  build_archive envault-gui -C "$PWD/crates/envault-gui/data" "$id.desktop" "$id.png"
+  build_archive envault-gui -C "$PWD/crates/envault-gui/data" "$id.desktop" "$id.png" "$id.json" -C "$PWD" extension
   exit
 fi
 
 build_archive envault -C "$PWD/skills/envault" SKILL.md
 id=io.github.thanhbinh1905.envault
-build_archive envault-gui -C "$PWD/crates/envault-gui/data" "$id.desktop" "$id.png"
+build_archive envault-gui -C "$PWD/crates/envault-gui/data" "$id.desktop" "$id.png" "$id.json" -C "$PWD" extension
 version=$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[0].version')
 root=$PWD/dist/deb
 rm -rf "$root"
@@ -40,6 +40,11 @@ install -m 0755 "${CARGO_TARGET_DIR:-$PWD/target}/release/envault" "$root/usr/bi
 install -m 0755 "${CARGO_TARGET_DIR:-$PWD/target}/release/envault-gui" "$root/usr/bin/envault-gui"
 install -m 0644 "crates/envault-gui/data/$id.desktop" "$root/usr/share/applications/$id.desktop"
 install -m 0644 "crates/envault-gui/data/$id.png" "$root/usr/share/icons/hicolor/256x256/apps/$id.png"
+# Google Chrome and Chromium each read their own folder.
+for hosts in "$root/etc/opt/chrome/native-messaging-hosts" "$root/etc/chromium/native-messaging-hosts"; do
+  install -D -m 0644 "crates/envault-gui/data/$id.json" "$hosts/$id.json"
+done
+install -D -m 0644 -t "$root/usr/share/envault/extension" extension/*
 install -m 0755 install.sh "$root/usr/share/envault/install.sh"
 install -m 0644 skills/envault/SKILL.md "$root/usr/share/envault/SKILL.md"
 cat >"$root/DEBIAN/control" <<CONTROL
