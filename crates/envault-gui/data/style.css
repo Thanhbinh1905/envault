@@ -85,6 +85,7 @@ dialog.sec headerbar { background: none; min-height: 40px; }
 .sec switch:checked:hover { background: mix(@ev_calmb, @ev_ink, 0.16); }
 .sec switch:focus-visible { outline: 2px solid @ev_calm; outline-offset: 1px; }
 .sec .skipped:focus-visible { outline: 2px solid @ev_calm; outline-offset: 2px; }
+.sec .skipped scrollbar slider { min-height: 24px; }
 .held { border-top: 1px solid @ev_line; border-bottom: 1px solid @ev_line; min-height: 48px; }
 .modes button { background: none; border-radius: 0; min-height: 32px; padding: 0; color: @ev_dim; border-bottom: 1px solid @ev_edge; font-weight: 500; }
 .modes button:checked { color: @ev_ink; font-weight: 700; border-bottom: 3px solid @ev_calm; }

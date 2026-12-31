@@ -234,6 +234,8 @@ pub enum Reply {
         secrets: usize,
         /// Items that the vault already held with these values.
         unchanged: usize,
+        /// Items that the export has with other values; the vault keeps its own.
+        conflicts: Vec<String>,
         /// The name of an item and why it, or a part of it, stays behind.
         skipped: Vec<(String, String)>,
     },

@@ -54,7 +54,7 @@ enum Command {
         /// The prefix of the secret names; the folder's name by default
         #[arg(long = "as", value_name = "NAME", conflicts_with = "from")]
         prefix: Option<String>,
-        /// Read an unencrypted .json export from standard input
+        /// Read the unencrypted .json export, not ".json (Encrypted)", from standard input
         #[arg(long, value_name = "APP")]
         from: Option<Source>,
         /// The server vault that gets the items of the export
@@ -394,10 +394,16 @@ fn import(file: PathBuf, prefix: Option<String>, user_umask: FileMode) -> Result
 fn import_bitwarden(to: Option<String>, local: bool) -> Result<()> {
     if io::stdin().is_terminal() {
         return Err(Error::needs_fix(
-            "give the export on standard input: envault import --from bitwarden < <export.json>",
+            "give the unencrypted .json export on standard input: envault import --from bitwarden < <export.json>",
         ));
     }
     let (export, found) = bitwarden::read(io::stdin().lock())?;
+    if found.is_empty() {
+        print(&skipped_lines(found.skipped()))?;
+        return Err(Error::needs_fix(
+            "envault cannot import this file: it holds nothing that envault keeps.",
+        ));
+    }
     // Standard input holds the export, so the questions go to the terminal itself.
     let prompt = Prompt {
         available: fs::File::open("/dev/tty").is_ok(),
@@ -431,6 +437,7 @@ fn import_bitwarden(to: Option<String>, local: bool) -> Result<()> {
         items,
         secrets,
         unchanged,
+        conflicts,
         skipped,
     } = reply
     else {
@@ -448,10 +455,11 @@ fn import_bitwarden(to: Option<String>, local: bool) -> Result<()> {
     if unchanged > 0 {
         let _ = writeln!(text, "Already there: {}.", count(unchanged, "item"));
     }
-    if !skipped.is_empty() {
-        text.push_str("Skipped:\n");
-        for (name, reason) in skipped {
-            let _ = writeln!(text, "  {}: {reason}", printable(&name));
+    text.push_str(&skipped_lines(&skipped));
+    if !conflicts.is_empty() {
+        text.push_str("Kept as they are in envault, because the export has other values:\n");
+        for name in conflicts {
+            let _ = writeln!(text, "  {}", printable(&name));
         }
     }
     if items > 0 {
@@ -462,18 +470,40 @@ fn import_bitwarden(to: Option<String>, local: bool) -> Result<()> {
         "1. On another computer connected to this server, check the names with \
          `envault list --all` and open a few with `envault show <name>`.\n"
     } else {
-        "1. Back up this vault: envault backup <file>\n\
-         2. Try the backup on a spare computer or a new user account, never over this vault: \
-         `envault restore <file>`, then open a few secrets with `envault show <name>`.\n"
+        "1. Back up this vault to a USB stick or another place that a spare computer or a new user \
+         account can open: envault backup <file>\n\
+         2. There, never over this vault, run `envault restore <file>` with the same master \
+         password, then open a few secrets with `envault show <name>`.\n"
     });
     let next = if to.is_some() { 2 } else { 3 };
     let _ = writeln!(
         text,
-        "{next}. Delete the export file, which holds every value in plain text.\n\
+        "{next}. Delete {} and empty the Trash. The file holds every value in plain text.\n\
          {}. Keep Bitwarden for a month, until you no longer need it.",
+        export_name(),
         next + 1
     );
     print(&text)
+}
+
+/// The file that standard input comes from, if it is one.
+fn export_name() -> String {
+    fs::read_link("/proc/self/fd/0")
+        .ok()
+        .filter(|path| path.is_file())
+        .and_then(|path| Some(printable(path.file_name()?.to_str()?).to_string()))
+        .unwrap_or_else(|| "the export file".to_owned())
+}
+
+fn skipped_lines(skipped: &[(String, String)]) -> String {
+    if skipped.is_empty() {
+        return String::new();
+    }
+    let mut text = "Skipped:\n".to_owned();
+    for (name, reason) in skipped {
+        let _ = writeln!(text, "  {}: {reason}", printable(name));
+    }
+    text
 }
 
 /// Asks only when there is more than the vault of this computer.

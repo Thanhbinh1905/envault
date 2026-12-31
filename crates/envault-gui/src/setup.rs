@@ -209,11 +209,12 @@ pub fn add_secrets(app: &Rc<App>) {
     let dialog = adw::Dialog::builder().title("Add your secrets").build();
     let heading = kit::label("Add your secrets", "sh");
     let (import, hint) = import_action(app, Some(&dialog));
-    let bitwarden = bitwarden::button(app, Some(&dialog));
+    let (bitwarden, bitwarden_hint) = bitwarden::button(app, Some(&dialog));
     let add = kit::button("Add a secret", "ghost");
     let later = kit::button("Go to Secrets", "link");
     let from_file = kit::column(6, &[import.upcast_ref(), hint.upcast_ref()]);
-    let form = kit::column(12, &[heading.upcast_ref(), from_file.upcast_ref(), bitwarden.upcast_ref(), add.upcast_ref(), later.upcast_ref()]);
+    let from_bitwarden = kit::column(6, &[bitwarden.upcast_ref(), bitwarden_hint.upcast_ref()]);
+    let form = kit::column(12, &[heading.upcast_ref(), from_file.upcast_ref(), from_bitwarden.upcast_ref(), add.upcast_ref(), later.upcast_ref()]);
     kit::fill_dialog(&dialog, &form);
     let (app_for_add, sheet) = (Rc::clone(app), dialog.downgrade());
     add.connect_clicked(move |_| {

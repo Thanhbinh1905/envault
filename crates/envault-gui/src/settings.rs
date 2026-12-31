@@ -195,7 +195,7 @@ impl Page {
         import.set_label("Import");
         import.remove_css_class("primary");
         import.add_css_class("ghost");
-        let from_bitwarden = crate::bitwarden::button(app, None);
+        let (from_bitwarden, bitwarden_hint) = crate::bitwarden::button(app, None);
         from_bitwarden.set_label("Import");
         let settings = Rc::downgrade(&page);
         page.login.connect_clicked(move |button| {
@@ -240,7 +240,7 @@ impl Page {
             match name {
                 "Vault backup" => detail.append(&page.backup_status),
                 "Import a .env file" => detail.append(&import_hint),
-                "Import from Bitwarden" => detail.append(&kit::wrapped("From a .json export that is not encrypted.", "dim caption")),
+                "Import from Bitwarden" => detail.append(&bitwarden_hint),
                 _ => (),
             }
             control.set_valign(gtk::Align::Center);

@@ -17,7 +17,8 @@ use crate::{
 /// Keeps the request that carries the export below the size limit of a message.
 const MAX_EXPORT_BYTES: usize = 6 * 1024 * 1024;
 
-const HOW_TO_EXPORT: &str = "In Bitwarden, choose Export vault with the file format .json.";
+const HOW_TO_EXPORT: &str =
+    "In Bitwarden, choose Export vault with the file format .json, not .json (Encrypted).";
 
 #[derive(Deserialize)]
 struct RawExport {
@@ -363,15 +364,13 @@ impl Content {
                 }
             }
         }
-        let mut skipped = export.skipped.clone();
+        let skipped = export.skipped.clone();
+        let mut conflicts = Vec::new();
         let (mut items, mut secrets, mut unchanged) = (0, 0, 0);
         for (at, entry) in export.entries.iter().enumerate() {
             match matched[at] {
                 Some(true) => unchanged += 1,
-                Some(false) => skipped.push((
-                    entry.title.clone(),
-                    "the vault has it with other values, which stay".into(),
-                )),
+                Some(false) => conflicts.push(entry.title.clone()),
                 None => {
                     let mut prefix = bases[at].clone();
                     let mut number = 1;
@@ -401,6 +400,7 @@ impl Content {
             items,
             secrets,
             unchanged,
+            conflicts,
             skipped,
         }
     }

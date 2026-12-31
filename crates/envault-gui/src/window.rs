@@ -147,11 +147,18 @@ impl Main {
         let (import, hint) = setup::import_action(&self.app, None);
         import.set_halign(gtk::Align::Center);
         hint.set_justify(gtk::Justification::Center);
-        let from_bitwarden = bitwarden::button(&self.app, None);
+        let (from_bitwarden, bitwarden_hint) = bitwarden::button(&self.app, None);
         from_bitwarden.set_halign(gtk::Align::Center);
-        for part in
-            [self.no_secrets.upcast_ref::<gtk::Widget>(), self.add_first.upcast_ref(), import.upcast_ref(), hint.upcast_ref(), from_bitwarden.upcast_ref()]
-        {
+        bitwarden_hint.set_justify(gtk::Justification::Center);
+        bitwarden_hint.set_halign(gtk::Align::Center);
+        for part in [
+            self.no_secrets.upcast_ref::<gtk::Widget>(),
+            self.add_first.upcast_ref(),
+            import.upcast_ref(),
+            hint.upcast_ref(),
+            from_bitwarden.upcast_ref(),
+            bitwarden_hint.upcast_ref(),
+        ] {
             self.empty.append(part);
         }
         self.empty.set_halign(gtk::Align::Center);

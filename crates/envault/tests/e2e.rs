@@ -1122,6 +1122,11 @@ fn a_bitwarden_export_is_imported_once_and_lists_what_it_skips() {
     assert!(!first.contains("made-up-password"), "{first}");
     let again = lab.succeeds(import, &[password]);
     assert!(again.contains("Already there: 1 item."), "{again}");
+    let changed = export.replace("made-up-password", "another-made-up-password");
+    fs::write(lab.home.join("export.json"), changed).unwrap();
+    let conflict = lab.succeeds(import, &[password]);
+    let kept = "because the export has other values:\n  Example Shop";
+    assert!(conflict.replace('\r', "").contains(kept), "{conflict}");
 
     let (_, names) = lab.typed("list --all", &[password]);
     assert!(
