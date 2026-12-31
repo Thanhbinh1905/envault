@@ -70,14 +70,12 @@ function fill(host, { username, password }) {
     (input) => input.type === 'password' && input.autocomplete !== 'new-password',
   );
   const names = inputs.filter((input) => ['text', 'email', 'tel'].includes(input.type));
-  const marked = names.find((input) => /\b(username|email)\b/.test(input.autocomplete));
+  // Another form, such as a newsletter box, is not the sign-in form.
+  const near = secret ? names.filter((input) => input.form === secret.form) : names;
+  const marked = near.find((input) => /\b(username|email)\b/.test(input.autocomplete));
   // The name stands before the password in the same form.
   const before = secret
-    ? names.findLast(
-        (input) =>
-          input.form === secret.form &&
-          input.compareDocumentPosition(secret) & Node.DOCUMENT_POSITION_FOLLOWING,
-      )
+    ? near.findLast((input) => input.compareDocumentPosition(secret) & Node.DOCUMENT_POSITION_FOLLOWING)
     : names.find((input) => /user|email|login/i.test(`${input.type} ${input.name} ${input.id}`));
   let filled = false;
   for (const [input, value] of [[marked ?? before, username], [secret, password]]) {

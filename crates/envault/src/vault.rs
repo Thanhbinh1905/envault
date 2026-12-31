@@ -1271,7 +1271,9 @@ impl Approvals {
 
 /// The first character and the domain, such as `a***@example.com`.
 fn masked(username: &str) -> Secret {
-    let at = username.rfind('@').unwrap_or(username.len());
+    // A leading `@` marks a handle, not a domain.
+    let at = username.rfind('@').filter(|&at| at > 0);
+    let at = at.unwrap_or(username.len());
     let (name, domain) = username.split_at(at);
     let first: String = name.chars().take(1).collect();
     let stars = if username.is_empty() { "" } else { "***" };
