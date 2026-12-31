@@ -550,6 +550,13 @@ impl Main {
         let kind = self.kind.get();
         let holds_nothing = self.secrets.borrow().is_empty() && self.items.borrow().is_empty();
         self.kinds.set_visible(!holds_nothing);
+        // A hidden filter must not stay on. Choosing All fills the list again.
+        if holds_nothing
+            && kind.is_some()
+            && let Some(all) = self.kinds.first_child().and_downcast::<gtk::ToggleButton>()
+        {
+            return all.set_active(true);
+        }
         let page = if !nodes.is_empty() || wanted.is_empty() && kind.is_none() { "list" } else { "nothing" };
         // A vault that waits for its password may hold secrets.
         let is_closed = self.vaults.borrow().iter().any(|(_, state)| *state == SyncState::NewPassword);

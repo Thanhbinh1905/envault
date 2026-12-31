@@ -483,7 +483,9 @@ impl Form {
                 }
             }
         };
-        if typed[FIELDS..self.inputs.len()].iter().all(|value| value.is_empty()) {
+        // A stored record without secrets can change its title and websites.
+        let is_emptied = |values: &[Secret]| values[FIELDS..self.inputs.len()].iter().all(|value| value.is_empty());
+        if is_emptied(&typed) && (stored.is_none() || !is_emptied(&self.saved.borrow())) {
             return Err(Error::needs_fix(format!("Fill in at least one field of the {}", noun(self.kind))));
         }
         if stored.is_none() {
