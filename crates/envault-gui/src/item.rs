@@ -561,6 +561,7 @@ impl Form {
             if this.is_busy.replace(true) {
                 return;
             }
+            this.update();
             let (this, prefix) = (Rc::clone(&this), prefix.clone());
             glib::spawn_future_local(async move {
                 let remove = async {
@@ -574,6 +575,7 @@ impl Form {
                 };
                 let result = this.busy.run("Deleting…", remove).await;
                 this.is_busy.set(false);
+                this.update();
                 this.app.reload();
                 match result {
                     Ok(_) => {
