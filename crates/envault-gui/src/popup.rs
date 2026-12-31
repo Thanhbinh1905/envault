@@ -240,6 +240,7 @@ impl Popup {
         let below = kit::class(kit::column(6, &[]), "pwbox");
         let password = is_locked.then(|| {
             let entry = kit::password();
+            kit::refuse_copy(&entry);
             let field = kit::field(&kit::label("Master password", "lab"), &entry);
             below.append(&field);
             entry

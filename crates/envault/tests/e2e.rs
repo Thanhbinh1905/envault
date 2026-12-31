@@ -1176,6 +1176,26 @@ fn a_login_is_filled_only_for_the_exact_https_host_of_its_websites() {
     };
     let names: Vec<_> = found.iter().map(|login| login.username.as_str()).collect();
     assert_eq!(names, ["an***@example.com", "al***@example.com"]);
+    // A short name never shows whole, and two that look alike stay apart.
+    for (prefix, username) in [("acme/ab", "ab"), ("acme/ac", "ac"), ("acme/one", "a")] {
+        fs::write(lab.home.join("value"), format!("{username}@example.org")).unwrap();
+        let item = format!("item {prefix} --type login --site https://short.example.com");
+        lab.succeeds(&item, &[password]);
+        let set = format!("set {prefix}/USERNAME --stdin < value");
+        lab.succeeds(&set, &[]);
+    }
+    let Reply::Logins(found) = logins("https://short.example.com/") else {
+        panic!("no logins");
+    };
+    let names: Vec<_> = found.iter().map(|login| login.username.as_str()).collect();
+    assert_eq!(
+        names,
+        [
+            "***b***@example.org",
+            "***c***@example.org",
+            "***@example.org"
+        ]
+    );
     for other in [
         "https://example.com/",
         "https://www.shop.example.com/",

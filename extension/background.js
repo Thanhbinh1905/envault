@@ -4,7 +4,9 @@ const waiting = new Set();
 
 chrome.action.onClicked.addListener(async (tab) => {
   if (waiting.has(tab.id)) {
-    // The window can be behind the browser, where the User does not see it.
+    // The window can be behind the browser, where the User does not see it. It can also hold the
+    // focus, without which the browser opens no popup.
+    await chrome.windows.update(tab.windowId, { focused: true });
     await show(tab.id, 'Answer in the envault window. Alt+Tab switches to it.', 'envault is waiting');
     return;
   }

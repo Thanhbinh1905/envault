@@ -50,10 +50,10 @@ pub fn show(app: &Rc<App>, what: &str) {
     }
     .to_owned();
     let show_preview = {
-        let (preview, targets, list) = (preview.clone(), targets.clone(), list.clone());
+        let (preview, targets, move_it) = (preview.clone(), targets.clone(), move_it.downgrade());
         let (states, problem, from) = (app.vaults(), problem.clone(), from.cloned());
         let what = what.to_owned();
-        move || {
+        move |list: &gtk::DropDown| {
             let new = match &targets[list.selected() as usize] {
                 Some(vault) => format!("{vault}/{bare}"),
                 None if bare.is_empty() => "names without a vault".to_owned(),
@@ -65,11 +65,14 @@ pub fn show(app: &Rc<App>, what: &str) {
                 let (_, state) = states.iter().find(|(name, _)| name == vault)?;
                 Some(format!("{vault}: {}", kit::state_note(*state)?))
             });
+            if let Some(move_it) = move_it.upgrade() {
+                move_it.set_sensitive(trouble.is_none());
+            }
             kit::show_problem(&problem, &trouble.unwrap_or_default());
         }
     };
-    show_preview();
-    list.connect_selected_notify(move |_| show_preview());
+    show_preview(&list);
+    list.connect_selected_notify(show_preview);
 
     let (this, sheet, what, chosen) = (Rc::clone(app), dialog.downgrade(), what.to_owned(), list.clone());
     move_it.connect_clicked(move |_| {

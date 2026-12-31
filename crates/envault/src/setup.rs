@@ -32,12 +32,20 @@ impl Agent {
         Ok(agents)
     }
 
-    pub fn install_skill(self) -> Result<()> {
+    fn skill(self) -> Result<PathBuf> {
         let folder = match self {
             Self::ClaudeCode => ".claude/skills/envault",
             Self::Codex => ".agents/skills/envault",
         };
-        write(&files::home()?.join(folder).join("SKILL.md"), SKILL)
+        Ok(files::home()?.join(folder).join("SKILL.md"))
+    }
+
+    pub fn has_skill(self) -> Result<bool> {
+        self.skill()?.try_exists().map_err(Error::from)
+    }
+
+    pub fn install_skill(self) -> Result<()> {
+        write(&self.skill()?, SKILL)
     }
 }
 

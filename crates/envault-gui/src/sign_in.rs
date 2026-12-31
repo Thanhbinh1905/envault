@@ -13,7 +13,7 @@ use crate::{
 const LOGO: i32 = 64;
 
 pub fn password(app: &Rc<App>, heading: Option<&gtk::Label>, kept: Option<&Edit>) -> gtk::Widget {
-    let entry = kit::password();
+    let entry = app.password_box();
     let problem = kit::problem();
     let action = match kept {
         Some(_) => "Sign in and continue editing",

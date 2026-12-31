@@ -16,8 +16,8 @@ pub const READY: &str = "Your vault is ready on this computer.";
 pub fn create(app: &Rc<App>) {
     let dialog = adw::Dialog::builder().title("Create a vault").build();
     let heading = kit::label("Create a vault", "sh");
-    let password = kit::password();
-    let repeat = kit::password();
+    let password = app.password_box();
+    let repeat = app.password_box();
     let hint = kit::wrapped("Use 12 or more characters from three unrelated words.", "dim caption");
     let first = kit::field(&kit::label("Master password", "fl"), &password);
     first.append(&hint);
@@ -229,7 +229,7 @@ pub fn add_secrets(app: &Rc<App>) {
 
 pub fn import_action(app: &Rc<App>, onboarding: Option<&adw::Dialog>) -> (gtk::Button, gtk::Label) {
     let import = kit::button("Import a .env file", "primary");
-    let hint = kit::wrapped("Press Ctrl+H in the file window to show .env files.", "dim caption");
+    let hint = kit::wrapped("If .env is missing, press Ctrl+H in the file window.", "dim caption");
     let (app, onboarding) = (Rc::clone(app), onboarding.map(|dialog| dialog.downgrade()));
     import.connect_clicked(move |import| {
         import.set_sensitive(false);
@@ -305,6 +305,7 @@ fn import_file(app: &Rc<App>, path: PathBuf, onboarding: bool) {
             entry.grab_focus();
             return;
         }
+        let (full, name) = (path.display().to_string(), path.file_name().unwrap_or_default().to_string_lossy().into_owned());
         let (app, path, busy, problem, entry, imported) =
             (Rc::clone(&this), path.clone(), busy.clone(), problem.clone(), entry.clone(), Rc::clone(&imported));
         kit::show_problem(&problem, "");
@@ -312,7 +313,8 @@ fn import_file(app: &Rc<App>, path: PathBuf, onboarding: bool) {
         sheet.set_can_close(false);
         glib::spawn_future_local(async move {
             let result = async {
-                let import = daemon::blocking(move || setup::import_dotenv(&path, &prefix)).await?;
+                let import = daemon::blocking(move || setup::import_dotenv(&path, &prefix)).await;
+                let import = import.map_err(|error| Error { message: error.message.replace(&full, &name), ..error })?;
                 match app.store_new(import).await? {
                     Reply::Imported { added, .. } => Ok(added),
                     Reply::Need(Need::PasswordToReplace) => {

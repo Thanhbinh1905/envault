@@ -1272,7 +1272,8 @@ impl Approvals {
 }
 
 /// The first character and the domain, such as `a***@example.com`. Names that would look alike
-/// also show the first character in which they differ, such as `al***` and `an***`.
+/// also show the first character in which they differ, such as `al***` and `an***`. One
+/// character of a name always stays hidden.
 fn masked(username: &str, listed: &[Secret]) -> Secret {
     // A leading `@` marks a handle, not a domain.
     fn parts(username: &str) -> (Vec<char>, &str) {
@@ -1290,6 +1291,10 @@ fn masked(username: &str, listed: &[Secret]) -> Secret {
         if theirs == domain && other.first() == name.first() {
             shown.extend((1..name.len()).find(|&at| other.get(at) != name.get(at)));
         }
+    }
+    // Look-alike names share their first character, so it is the one to hide.
+    while shown.len() >= name.len() {
+        shown.pop_first();
     }
     let (mut text, mut next) = (String::new(), 0);
     for at in shown {

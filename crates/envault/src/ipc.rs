@@ -207,7 +207,8 @@ pub enum Reply {
     Replaced,
     SyncStatus(BTreeMap<String, SyncState>),
     Connected(String),
-    Unfinished(Vec<String>),
+    /// Each address with the name that this computer paired under.
+    Unfinished(Vec<(String, String)>),
     Server(Server),
     /// A pairing link for one more computer.
     Link(Secret),
