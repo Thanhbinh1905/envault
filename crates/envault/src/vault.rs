@@ -1211,8 +1211,6 @@ impl Vault {
         if files::read_optional(&copy)?.as_deref() != Some(original) || self.sealed()? != original {
             return Err(changed_on_disk());
         }
-        files::sync_parent(&copy)
-            .map_err(|error| Error::file("sync the folder of", &copy, error))?;
         self.replace(&sealed)?;
         Ok(sealed)
     }

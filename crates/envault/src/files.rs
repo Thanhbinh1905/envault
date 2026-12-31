@@ -216,7 +216,7 @@ pub fn keep_dated_copy(path: &Path, reason: &str) -> io::Result<PathBuf> {
             _ => Err(error),
         });
         match kept {
-            Ok(()) => return Ok(copy),
+            Ok(()) => return sync_parent(&copy).map(|()| copy),
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
                 suffix = suffix.checked_add(1).ok_or(error)?;
             }
