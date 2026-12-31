@@ -195,6 +195,8 @@ impl Page {
         import.set_label("Import");
         import.remove_css_class("primary");
         import.add_css_class("ghost");
+        let (from_bitwarden, bitwarden_hint) = crate::bitwarden::button(app, None);
+        from_bitwarden.set_label("Import");
         let settings = Rc::downgrade(&page);
         page.login.connect_clicked(move |button| {
             let Some(page) = settings.upgrade() else { return };
@@ -224,6 +226,7 @@ impl Page {
             ("Claude Code skill", claude.upcast_ref()),
             ("Codex skill", codex.upcast_ref()),
             ("Import a .env file", import.upcast_ref()),
+            ("Import from Bitwarden", from_bitwarden.upcast_ref()),
             ("Connect to a server", connect.upcast_ref()),
             ("Master password", password.upcast_ref::<gtk::Widget>()),
             ("Vault backup", backup.upcast_ref::<gtk::Widget>()),
@@ -237,6 +240,7 @@ impl Page {
             match name {
                 "Vault backup" => detail.append(&page.backup_status),
                 "Import a .env file" => detail.append(&import_hint),
+                "Import from Bitwarden" => detail.append(&bitwarden_hint),
                 _ => (),
             }
             control.set_valign(gtk::Align::Center);
@@ -367,7 +371,7 @@ fn file_filters() -> (gio::ListStore, gtk::FileFilter) {
     (filters, age)
 }
 
-fn backup_vault(app: &Rc<App>) {
+pub fn backup_vault(app: &Rc<App>) {
     let picker = gtk::FileDialog::builder().title("Back up the vault").initial_name(backup_name()).build();
     let app = Rc::clone(app);
     glib::spawn_future_local(async move {

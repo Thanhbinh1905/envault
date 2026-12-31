@@ -108,6 +108,7 @@ These files are in `crates/envault/src`:
 | `child.rs`, `mask.rs` | The started command: environment, signals, exit code and masking |
 | `daemon.rs`, `broker.rs` | Connections, the dialog sequence, and requests with their states |
 | `vault.rs`, `seal.rs` | Secrets, settings and approvals, and the encryption |
+| `vault/bitwarden.rs` | Reading a Bitwarden export and adding its items |
 | `dialog.rs`, `layout.rs`, `polkit.rs` | The desktop tools and the text that they show |
 | `popup.rs` | The choice of the popup, and starting that of the app |
 | `manifest.rs`, `dotenv.rs` | `envault.toml` and `.env` files |
@@ -120,6 +121,7 @@ The app is in `crates/envault-gui/src`. It uses the core as a library:
 |---|---|
 | `app.rs`, `sign_in.rs`, `tray.rs` | Signing in and out, and the tray icon |
 | `window.rs`, `tree.rs`, `secret.rs`, `item.rs`, `settings.rs` | The list, the dialogs of a secret and of an item, and the settings |
+| `bitwarden.rs` | Import from Bitwarden |
 | `popup.rs` | The approval popup, which runs as its own process |
 | `daemon.rs`, `kit.rs` | Requests to the daemon, and shared widgets with the style in `data/` |
 

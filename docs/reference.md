@@ -7,6 +7,7 @@ The [README](../README.md) covers the installation and the first run.
 | Command | Effect | Asks for the password |
 |---|---|---|
 | `import <file> [--as <prefix>]` | Stores the values of a `.env` file and names them in `envault.toml`. The prefix is the folder's name by default | Only to replace a value |
+| `import --from bitwarden [--to <vault> \| --local]` | Adds the items of a [Bitwarden export](#import-from-bitwarden), read from standard input | Yes |
 | `run [-s <entry>]... -- <command>` | Runs a command with the secrets that `envault.toml` or `-s` names, after you allow it | In a dialog, if the vault is locked |
 | `approve` | Answers the open requests in a terminal | If the vault is locked |
 | `approve --list`, `approve --revoke <name>` | Prints the approvals in force with their secrets, or ends those that cover a secret | No |
@@ -162,6 +163,28 @@ The window and the popup are dark when your desktop is. To choose for yourself, 
 Closing the window leaves the tray icon, which can open the app, lock the vault or quit. GNOME shows tray icons only with the AppIndicator extension, which Ubuntu includes. Without a tray, closing the window quits the app.
 
 `envault config popup app` replaces the `zenity` and `pinentry` dialogs with one popup of the app. It shows every secret with its variable, and the whole command, and ignores Enter during its first second. On a locked vault it also takes the master password. If the popup cannot open or does not fit on the screen, the system dialogs ask instead. With `approval password`, polkit still asks for your Linux password.
+
+## Import from Bitwarden
+
+In Bitwarden, export your vault with the file format `.json`, not `.json (Encrypted)`. Then use **Import from Bitwarden** in the app, or:
+
+```sh
+envault import --from bitwarden < bitwarden-export.json
+```
+
+With a server vault connected, envault asks which vault gets the items; `--to <vault>` and `--local` answer it beforehand. envault keeps the export in memory only.
+
+- A login becomes an [item](#items) with `USERNAME`, `PASSWORD`, `TOTP`, its websites, its notes as `NOTE` and each custom field under its name. Secure notes and SSH keys become items of their type. A folder becomes the start of the name, such as `work/example-shop`.
+- Logins and notes start [blocked](#blocked-secrets).
+- Cards, identities, items in the trash, items without values and passkeys are not imported. The result lists them.
+- Importing again leaves unchanged items alone. An item with another password or other values keeps those in envault, and the result lists it apart from the skipped ones. If its name or username changed in either place, it comes in as a second item.
+
+Before you rely on envault:
+
+1. Back up the vault with `envault backup <file>` to a USB stick or another place that a spare computer or a new user account can open.
+2. There, run `envault restore <file>` with the same master password and open a few secrets with `envault show <name>`. Do not try it over the vault you back up. For items in a server vault, which a backup does not hold, check them on another computer connected to that server instead.
+3. Delete the export file and empty the Trash. The file holds every value in plain text.
+4. Keep Bitwarden for a month, until you no longer need it.
 
 ## Forgotten master password
 

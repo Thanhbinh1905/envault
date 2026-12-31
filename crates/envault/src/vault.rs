@@ -1,3 +1,4 @@
+pub mod bitwarden;
 pub(crate) mod sync;
 
 use std::{
@@ -481,6 +482,7 @@ impl Vault {
             | Request::RemoveComputer { .. }
             | Request::Disconnect { .. }
             | Request::Move { .. }
+            | Request::ImportBitwarden { .. }
             | Request::Pending
             | Request::Allow { .. }
             | Request::Deny { .. } => Err(Error::version_mismatch().into()),

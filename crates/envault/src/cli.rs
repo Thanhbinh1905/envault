@@ -5,7 +5,7 @@ use std::{
     ffi::OsString,
     fmt::Write as _,
     fs,
-    io::{self, IsTerminal, Read, Write},
+    io::{self, BufRead, IsTerminal, Read, Write},
     path::PathBuf,
 };
 
@@ -21,7 +21,7 @@ use crate::{
     manifest::{self, Manifest},
     polkit,
     popup::{self, Popup},
-    vault::{self, Approval, ItemChange, ItemType, Mode, Setting, Settings},
+    vault::{self, Approval, ItemChange, ItemType, Mode, Setting, Settings, bitwarden},
 };
 
 #[derive(Parser)]
@@ -46,12 +46,28 @@ enum Command {
         #[arg(last = true, required = true)]
         command: Vec<OsString>,
     },
-    /// Store the values of a .env file and write envault.toml in this folder
+    /// Store the values of a .env file and write envault.toml in this folder, or add the
+    /// items of a Bitwarden export to a vault
     Import {
-        file: PathBuf,
+        #[arg(required_unless_present = "from", conflicts_with = "from")]
+        file: Option<PathBuf>,
         /// The prefix of the secret names; the folder's name by default
-        #[arg(long = "as", value_name = "NAME")]
+        #[arg(long = "as", value_name = "NAME", conflicts_with = "from")]
         prefix: Option<String>,
+        /// Read the unencrypted .json export, not ".json (Encrypted)", from standard input
+        #[arg(long, value_name = "APP")]
+        from: Option<Source>,
+        /// The server vault that gets the items of the export
+        #[arg(
+            long,
+            value_name = "VAULT",
+            requires = "from",
+            conflicts_with = "local"
+        )]
+        to: Option<String>,
+        /// Put the items of the export in the vault of this computer
+        #[arg(long, requires = "from")]
+        local: bool,
     },
     /// Answer the open requests of `run` in this terminal
     Approve {
@@ -175,6 +191,11 @@ enum Command {
 }
 
 #[derive(Clone, Copy, ValueEnum)]
+enum Source {
+    Bitwarden,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
 enum Key {
     /// When the vault locks itself
     AutoLock,
@@ -199,7 +220,12 @@ pub fn run(user_umask: FileMode) -> Result<u8> {
         Command::Run { secrets, command } => return run_command(command, secrets, user_umask),
         Command::Axi { version: true, .. } => print(concat!(env!("CARGO_PKG_VERSION"), "\n")),
         Command::Axi { command, .. } => return axi::run(command, user_umask),
-        Command::Import { file, prefix } => import(file, prefix, user_umask),
+        Command::Import {
+            file: Some(file),
+            prefix,
+            ..
+        } => import(file, prefix, user_umask),
+        Command::Import { to, local, .. } => import_bitwarden(to, local),
         Command::Approve { list, revoke } => match revoke {
             Some(name) => {
                 client::request(&Request::Revoke { name: name.clone() })?;
@@ -363,6 +389,151 @@ fn import(file: PathBuf, prefix: Option<String>, user_umask: FileMode) -> Result
         file.display()
     );
     print(&text)
+}
+
+fn import_bitwarden(to: Option<String>, local: bool) -> Result<()> {
+    if io::stdin().is_terminal() {
+        return Err(Error::needs_fix(
+            "give the unencrypted .json export on standard input: envault import --from bitwarden < <export.json>",
+        ));
+    }
+    let (export, found) = bitwarden::read(io::stdin().lock())?;
+    if found.is_empty() {
+        print(&skipped_lines(found.skipped()))?;
+        return Err(Error::needs_fix(
+            "envault cannot import this file: it holds nothing that envault keeps.",
+        ));
+    }
+    // Standard input holds the export, so the questions go to the terminal itself.
+    let prompt = Prompt {
+        available: fs::File::open("/dev/tty").is_ok(),
+    };
+    prompt.check()?;
+    client::ensure_installed()?;
+    let is_new = state()?.1 == State::None;
+    let password = if is_new {
+        prompt.ask_new("master password")?
+    } else {
+        prompt.ask("Master password")?
+    };
+    let given = password.clone();
+    client::request(&if is_new {
+        Request::Create { password: given }
+    } else {
+        Request::Unlock {
+            password: Some(given),
+        }
+    })?;
+    let to = match to {
+        None if !local => choose_vault(found.len())?,
+        to => to,
+    };
+    let reply = client::request(&Request::ImportBitwarden {
+        export,
+        to: to.clone(),
+        password: Some(password),
+    })?;
+    let Reply::BitwardenImported {
+        items,
+        secrets,
+        unchanged,
+        conflicts,
+        skipped,
+    } = reply
+    else {
+        return Err(Error::version_mismatch());
+    };
+    let place = to.as_deref().unwrap_or("this computer");
+    let mut text = match items {
+        0 => format!("Nothing new for {place}.\n"),
+        _ => format!(
+            "Imported {} ({}) into {place}.\n",
+            count(items, "item"),
+            count(secrets, "secret")
+        ),
+    };
+    if unchanged > 0 {
+        let _ = writeln!(text, "Already there: {}.", count(unchanged, "item"));
+    }
+    text.push_str(&skipped_lines(&skipped));
+    if !conflicts.is_empty() {
+        text.push_str("Kept as they are in envault, because the export has other values:\n");
+        for name in conflicts {
+            let _ = writeln!(text, "  {}", printable(&name));
+        }
+    }
+    if items > 0 {
+        text.push_str("Logins and notes start blocked, so no command can use them.\n");
+    }
+    text.push_str("\nBefore you rely on envault:\n");
+    text.push_str(if to.is_some() {
+        "1. On another computer connected to this server, check the names with \
+         `envault list --all` and open a few with `envault show <name>`.\n"
+    } else {
+        "1. Back up this vault to a USB stick or another place that a spare computer or a new user \
+         account can open: envault backup <file>\n\
+         2. There, never over this vault, run `envault restore <file>` with the same master \
+         password, then open a few secrets with `envault show <name>`.\n"
+    });
+    let next = if to.is_some() { 2 } else { 3 };
+    let _ = writeln!(
+        text,
+        "{next}. Delete {} and empty the Trash. The file holds every value in plain text.\n\
+         {}. Keep Bitwarden for a month, until you no longer need it.",
+        export_name(),
+        next + 1
+    );
+    print(&text)
+}
+
+/// The file that standard input comes from, if it is one.
+fn export_name() -> String {
+    fs::read_link("/proc/self/fd/0")
+        .ok()
+        .filter(|path| path.is_file())
+        .and_then(|path| Some(printable(path.file_name()?.to_str()?).to_string()))
+        .unwrap_or_else(|| "the export file".to_owned())
+}
+
+fn skipped_lines(skipped: &[(String, String)]) -> String {
+    if skipped.is_empty() {
+        return String::new();
+    }
+    let mut text = "Skipped:\n".to_owned();
+    for (name, reason) in skipped {
+        let _ = writeln!(text, "  {}: {reason}", printable(name));
+    }
+    text
+}
+
+/// Asks only when there is more than the vault of this computer.
+fn choose_vault(items: usize) -> Result<Option<String>> {
+    let Reply::SyncStatus(vaults) = client::request(&Request::SyncStatus { wait: true })? else {
+        return Err(Error::version_mismatch());
+    };
+    if vaults.is_empty() {
+        return Ok(None);
+    }
+    let mut terminal = fs::File::options()
+        .read(true)
+        .write(true)
+        .open("/dev/tty")?;
+    let names: Vec<_> = vaults.into_keys().collect();
+    writeln!(terminal, "Where should {} go?", count(items, "item"))?;
+    writeln!(terminal, "  1. This computer")?;
+    for (at, name) in names.iter().enumerate() {
+        writeln!(terminal, "  {}. {name}", at + 2)?;
+    }
+    write!(terminal, "Number: ")?;
+    let mut line = String::new();
+    io::BufReader::new(&terminal).read_line(&mut line)?;
+    match line.trim().parse::<usize>() {
+        Ok(1) => Ok(None),
+        Ok(number) if (2..names.len() + 2).contains(&number) => Ok(Some(names[number - 2].clone())),
+        _ => Err(Error::needs_fix(
+            "no vault was chosen. Nothing was changed.",
+        )),
+    }
 }
 
 fn approve() -> Result<()> {

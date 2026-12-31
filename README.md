@@ -54,7 +54,7 @@ To update an app install, run the default `curl` command above again. After remo
 
 ## First run
 
-Open envault from your applications menu. Create a vault on this computer, connect to [your server](docs/server.md), or restore an encrypted backup. After setup, add a secret or import a `.env` file. The app leaves the original `.env` file unchanged and doesn't create an `envault.toml`. You can import another file or change whether envault starts at login in Settings.
+Open envault from your applications menu. Create a vault on this computer, connect to [your server](docs/server.md), or restore an encrypted backup. After setup, add a secret, [import from Bitwarden](docs/reference.md#import-from-bitwarden) or import a `.env` file. The app leaves the original `.env` file unchanged and doesn't create an `envault.toml`. You can import another file or change whether envault starts at login in Settings.
 
 On a machine without the app, use the CLI:
 

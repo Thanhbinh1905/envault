@@ -100,6 +100,13 @@ pub enum Request {
     Deny {
         id: u64,
     },
+    ImportBitwarden {
+        /// The `.json` export. It reaches no disk.
+        export: Secret,
+        /// A server vault; `None` is the local vault.
+        to: Option<String>,
+        password: Option<Secret>,
+    },
     Approvals,
     Revoke {
         name: String,
@@ -221,6 +228,16 @@ pub enum Reply {
     Imported {
         added: usize,
         replaced: usize,
+    },
+    BitwardenImported {
+        items: usize,
+        secrets: usize,
+        /// Items that the vault already held with these values.
+        unchanged: usize,
+        /// Items that the export has with other values; the vault keeps its own.
+        conflicts: Vec<String>,
+        /// The name of an item and why it, or a part of it, stays behind.
+        skipped: Vec<(String, String)>,
     },
     Pending(Vec<Question>),
     Allowed {
