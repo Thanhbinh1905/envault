@@ -877,6 +877,12 @@ fn show(name: String) -> Result<()> {
     let mut line = Zeroizing::new(String::with_capacity(value.len() + 1));
     line.push_str(&value);
     line.push('\n');
+    if let Some((vault, _)) = name.split_once('/')
+        && let Ok(Reply::SyncStatus(vaults)) = client::request(&Request::SyncStatus { wait: false })
+        && vaults.get(vault) == Some(&SyncState::Refused)
+    {
+        client::warn_refused(vault);
+    }
     print(&line)
 }
 

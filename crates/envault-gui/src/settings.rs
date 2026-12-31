@@ -30,7 +30,10 @@ pub struct Page {
     approval: Choice<Approval>,
     sign_out: Choice<Option<u32>>,
     auto_lock: Choice<Option<u32>>,
-    login: gtk::Button,
+    login: gtk::Switch,
+    /// The code is moving the switch, not the User.
+    is_showing_login: Cell<bool>,
+    skills: [(Agent, gtk::Button); 2],
     backup_status: gtk::Label,
     backup_stale: Cell<bool>,
 }
@@ -112,6 +115,9 @@ fn skill_button(app: &Rc<App>, agent: Agent) -> gtk::Button {
         button.set_sensitive(false);
         glib::spawn_future_local(async move {
             let result = daemon::blocking(move || agent.install_skill()).await;
+            if result.is_ok() {
+                button.set_label("Reinstall");
+            }
             app.toast(if result.is_ok() { "Skill installed." } else { "Couldn't install this skill." });
             button.set_sensitive(true);
             button.grab_focus();
@@ -138,7 +144,9 @@ impl Page {
             approval: Choice::new(labelled(&[Approval::Button, Approval::Password], approval_text)),
             sign_out: Choice::new(labelled(&sign_out, sign_out_text)),
             auto_lock: Choice::new(labelled(&[None, Some(15), Some(60)], auto_lock_text)),
-            login: kit::button("Turn on", "ghost"),
+            login: gtk::Switch::new(),
+            is_showing_login: Cell::default(),
+            skills: [Agent::ClaudeCode, Agent::Codex].map(|agent| (agent, skill_button(app, agent))),
             backup_status,
             backup_stale: Cell::default(),
         });
@@ -186,8 +194,7 @@ impl Page {
         let restore = kit::button("Restore", "ghost");
         let this = Rc::clone(app);
         restore.connect_clicked(move |_| restore_vault(&this));
-        let claude = skill_button(app, Agent::ClaudeCode);
-        let codex = skill_button(app, Agent::Codex);
+        let [(_, claude), (_, codex)] = &page.skills;
         let connect = kit::button("Connect", "ghost");
         let this = Rc::clone(app);
         connect.connect_clicked(move |_| crate::connect::show(&this));
@@ -198,19 +205,17 @@ impl Page {
         let (from_bitwarden, bitwarden_hint) = crate::bitwarden::button(app, None);
         from_bitwarden.set_label("Import");
         let settings = Rc::downgrade(&page);
-        page.login.connect_clicked(move |button| {
+        page.login.connect_active_notify(move |switch| {
             let Some(page) = settings.upgrade() else { return };
-            button.set_sensitive(false);
+            if page.is_showing_login.get() {
+                return;
+            }
+            let enabled = switch.is_active();
+            switch.set_sensitive(false);
             glib::spawn_future_local(async move {
-                let result = daemon::blocking(|| {
-                    let enabled = !setup::starts_at_login()?;
-                    setup::start_at_login(enabled)?;
-                    Ok(enabled)
-                })
-                .await;
-                match result {
-                    Ok(enabled) => page.show_login(enabled),
-                    Err(_) => page.app.toast("Couldn't change whether envault starts at login."),
+                if daemon::blocking(move || setup::start_at_login(enabled)).await.is_err() {
+                    page.show_login(!enabled);
+                    page.app.toast("Couldn't change whether envault starts at login.");
                 }
                 page.login.set_sensitive(true);
                 page.login.grab_focus();
@@ -289,6 +294,11 @@ impl Page {
         if let Ok(enabled) = daemon::blocking(setup::starts_at_login).await {
             self.show_login(enabled);
         }
+        for (agent, button) in &self.skills {
+            let agent = *agent;
+            let installed = daemon::blocking(move || agent.has_skill()).await.unwrap_or(false);
+            button.set_label(if installed { "Reinstall" } else { "Install" });
+        }
         let (text, stale) = match daemon::last_backup_unix().await {
             Ok(Some(saved)) => {
                 let date = glib::DateTime::from_unix_local(saved as i64).map_or_else(|_| "unknown date".to_owned(), |date| date_text(&date));
@@ -314,7 +324,9 @@ impl Page {
     }
 
     fn show_login(&self, enabled: bool) {
-        self.login.set_label(if enabled { "Turn off" } else { "Turn on" });
+        self.is_showing_login.set(true);
+        self.login.set_active(enabled);
+        self.is_showing_login.set(false);
     }
 
     fn finish(&self, saved: bool) {
@@ -450,7 +462,7 @@ pub fn restore_vault(app: &Rc<App>) {
         let path = if copies.is_empty() {
             backup_file(&app).await
         } else {
-            let dates = copies.iter().map(|path| recovery_date(path)).collect::<Vec<_>>();
+            let dates = copies.iter().map(|path| recovery_date(path).unwrap_or_else(|| NO_DATE.to_owned())).collect::<Vec<_>>();
             let dates = dates.iter().map(String::as_str).collect::<Vec<_>>();
             let choice = gtk::DropDown::from_strings(&dates);
             let field = kit::field(&kit::label("Previous vault", "fl"), &choice);
@@ -526,7 +538,9 @@ fn backup_days_ago(saved: u64) -> i64 {
     today.difference(&saved).as_days().max(0)
 }
 
-fn recovery_date(path: &std::path::Path) -> String {
+const NO_DATE: &str = "Date unavailable";
+
+fn recovery_date(path: &std::path::Path) -> Option<String> {
     let Some(stamp) =
         path.file_name().and_then(|name| name.to_str()).and_then(|name| name.strip_prefix("vault.age.before-restore-")).and_then(|stamp| stamp.get(..17))
     else {
@@ -544,21 +558,21 @@ fn recovery_date(path: &std::path::Path) -> String {
         return file_date(path);
     };
     let date = glib::DateTime::from_local(year, month, day, hour, minute, f64::from(second));
-    date.map_or_else(|_| file_date(path), |date| date_time_text(&date))
+    date.map_or_else(|_| file_date(path), |date| Some(date_time_text(&date)))
 }
 
-fn file_date(path: &std::path::Path) -> String {
+fn file_date(path: &std::path::Path) -> Option<String> {
     std::fs::metadata(path)
         .and_then(|metadata| metadata.modified())
         .ok()
         .and_then(|modified| modified.duration_since(std::time::UNIX_EPOCH).ok())
         .and_then(|duration| i64::try_from(duration.as_secs()).ok())
         .and_then(|seconds| glib::DateTime::from_unix_local(seconds).ok())
-        .map_or_else(|| "Date unavailable".to_owned(), |date| date_time_text(&date))
+        .map(|date| date_time_text(&date))
 }
 
 fn restore_dialog(app: &Rc<App>, path: std::path::PathBuf, no_vault: bool, first: bool) {
-    let password = kit::password();
+    let password = app.password_box();
     let problem = kit::problem();
     let busy = kit::Busy::new();
     let dialog = adw::Dialog::builder().title("Restore a backup").build();
@@ -582,7 +596,7 @@ fn restore_dialog(app: &Rc<App>, path: std::path::PathBuf, no_vault: bool, first
         4,
         &[
             kit::wrapped(&name, "mono").upcast_ref(),
-            kit::wrapped(&format!("Date {}", recovery_date(&path)), "dim").upcast_ref(),
+            kit::wrapped(&recovery_date(&path).map_or_else(|| NO_DATE.to_owned(), |date| format!("Date {date}")), "dim").upcast_ref(),
             kit::wrapped(&summary, "").upcast_ref(),
         ],
     );
@@ -721,7 +735,7 @@ fn show_hint(app: &Rc<App>, hint: &str) {
 }
 
 fn change_password(app: &Rc<App>) {
-    let (current, new, again) = (kit::password(), kit::password(), kit::password());
+    let (current, new, again) = (app.password_box(), app.password_box(), app.password_box());
     let (problem, current_problem, new_problem, repeat_problem) = (kit::problem(), kit::problem(), kit::problem(), kit::problem());
     let new_field = kit::column(
         5,

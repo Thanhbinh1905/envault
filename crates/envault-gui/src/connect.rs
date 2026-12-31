@@ -16,10 +16,18 @@ use crate::{app::App, daemon, kit, setup};
 struct Flow {
     app: Rc<App>,
     dialog: adw::Dialog,
-    /// The computer name and the SSH address, which Back keeps. A link is spent.
-    typed: Rc<RefCell<(String, String)>>,
+    /// What Back keeps.
+    typed: Rc<RefCell<Typed>>,
+    /// The server that this computer paired with, and the name it gave. Neither can change.
+    paired: Rc<RefCell<Option<(String, String)>>>,
     /// The handlers of the steps' buttons. They hold the dialog and its password fields.
     clicks: Rc<RefCell<Vec<(gtk::Button, glib::SignalHandlerId)>>>,
+}
+
+struct Typed {
+    computer: String,
+    link: Secret,
+    ssh: Secret,
 }
 
 /// The parts that each step of the flow has.
@@ -40,7 +48,8 @@ impl Flow {
                 button.disconnect(handler);
             }
         });
-        Self { app: Rc::clone(app), dialog, typed: Rc::new(RefCell::new((hostname(), String::new()))), clicks }
+        let typed = Typed { computer: hostname(), link: Secret::default(), ssh: Secret::default() };
+        Self { app: Rc::clone(app), dialog, typed: Rc::new(RefCell::new(typed)), paired: Rc::default(), clicks }
     }
 
     fn on_click(&self, button: &gtk::Button, action: impl Fn() + 'static) {
@@ -103,11 +112,10 @@ impl Flow {
             .placeholder_text(if is_ssh { "git@example.com:vault.git" } else { "https://vault.example.com/#…" })
             .activates_default(true)
             .build();
-        let (name, ssh) = self.typed.borrow().clone();
-        let computer = gtk::Entry::builder().text(name).activates_default(true).build();
-        if is_ssh {
-            entry.set_text(&ssh);
-        }
+        let typed = self.typed.borrow();
+        let computer = gtk::Entry::builder().text(&typed.computer).activates_default(true).build();
+        entry.set_text(if is_ssh { &typed.ssh } else { &typed.link });
+        drop(typed);
         let address = kit::field(&kit::label(if is_ssh { "SSH address" } else { "Pairing link" }, "fl"), &entry);
         let named = kit::field(&kit::label("Name of this computer", "fl"), &computer);
         let step = if is_ssh {
@@ -122,10 +130,10 @@ impl Flow {
         let flow = self.clone();
         self.on_click(&step.back, move || flow.address(!is_ssh, ""));
         let flow = self.clone();
-        let input = entry.clone();
+        let (input, computer_entry) = (entry.clone(), computer.clone());
         self.on_click(&step.next.clone(), move || {
             let address = Secret::new(input.text().trim().into());
-            let computer = computer.text().trim().to_owned();
+            let computer_name = computer_entry.text().trim().to_owned();
             let is_link = address.starts_with("https://") && address.contains("/#");
             if address.is_empty() || is_link == is_ssh {
                 let problem = if is_ssh {
@@ -137,9 +145,17 @@ impl Flow {
                 input.grab_focus();
                 return;
             }
-            let ssh = if is_ssh { address.to_string() } else { String::new() };
-            flow.typed.replace((computer.clone(), ssh));
-            flow.pair(&step, &busy, address, computer);
+            let mut typed = flow.typed.borrow_mut();
+            let paired = flow.paired.borrow().clone().filter(|(server, name)| !is_ssh && *server == server_of(&address) && *name != computer_name);
+            if let Some((_, name)) = paired {
+                computer_entry.set_text(&name);
+                computer_entry.grab_focus();
+                return kit::show_problem(&step.problem, &format!("The server already lists this computer as “{name}”, so that name stays."));
+            }
+            typed.computer.clone_from(&computer_name);
+            *(if is_ssh { &mut typed.ssh } else { &mut typed.link }) = address.clone();
+            drop(typed);
+            flow.pair(&step, &busy, address, computer_name);
         });
         entry.grab_focus();
     }
@@ -154,7 +170,13 @@ impl Flow {
             daemon::send(request).await
         };
         self.submit(step, busy, "Connecting…", request, move |flow, reply| match reply {
-            Ok(Reply::Need(need)) => flow.password(need, address, computer),
+            Ok(Reply::Need(need)) => {
+                // Only an HTTPS pairing registers the name.
+                if address.starts_with("https://") {
+                    flow.paired.replace(Some((server_of(&address), computer.clone())));
+                }
+                flow.password(need, address, computer);
+            }
             Ok(Reply::Connected(name)) => flow.done(&name, None),
             _ => flow.address(false, "envault couldn’t read the server’s answer. Try again."),
         });
@@ -165,7 +187,7 @@ impl Flow {
         let is_new = !matches!(need, Need::ServerPassword);
         let is_first = !self.app.is_signed_in();
         let name = gtk::Entry::builder().placeholder_text("home").activates_default(true).build();
-        let (password, repeat) = (kit::password(), kit::password());
+        let (password, repeat) = (self.app.password_box(), self.app.password_box());
         let named = kit::field(&kit::label("Vault name", "fl"), &name);
         named.append(&kit::wrapped("One word. Its secrets start with it, as in home/acme/API_KEY.", "dim caption"));
         let first = kit::field(&kit::label("Vault master password", "fl"), &password);
@@ -253,6 +275,11 @@ impl Flow {
     }
 }
 
+/// The address without the code of a pairing link.
+fn server_of(address: &str) -> String {
+    address.split("/#").next().unwrap_or(address).to_owned()
+}
+
 fn hostname() -> String {
     std::fs::read_to_string("/proc/sys/kernel/hostname").map_or_else(|_| String::new(), |name| name.trim().to_owned())
 }
@@ -277,11 +304,13 @@ fn open(app: &Rc<App>, is_asked: bool) {
         };
         let flow = Flow::new(&app);
         match unfinished {
-            Some(address) => {
+            Some((address, computer)) => {
+                flow.typed.borrow_mut().computer.clone_from(&computer);
+                flow.paired.replace(Some((address.clone(), computer.clone())));
                 let address = Secret::new(address);
-                let pair = Request::Pair { address: address.clone(), computer: hostname(), password: app.password() };
+                let pair = Request::Pair { address: address.clone(), computer: computer.clone(), password: app.password() };
                 match daemon::send(pair).await {
-                    Ok(Reply::Need(need)) => flow.password(need, address, hostname()),
+                    Ok(Reply::Need(need)) => flow.password(need, address, computer),
                     Err(error) => flow.address(false, &kit::sentence(&error.message)),
                     Ok(_) => flow.address(false, ""),
                 }
@@ -299,7 +328,7 @@ fn open(app: &Rc<App>, is_asked: bool) {
 pub fn new_password(app: &Rc<App>, name: &str) {
     let flow = Flow::new(app);
     flow.dialog.set_title("New vault password");
-    let password = kit::password();
+    let password = app.password_box();
     let field = kit::field(&kit::label("New master password of the vault", "fl"), &password);
     let hint = format!("Someone changed the password of “{name}”. Enter the new one to open it.");
     let step = flow.step("Password changed", &hint, &[field.upcast_ref()], None, "Open vault");

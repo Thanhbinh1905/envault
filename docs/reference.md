@@ -166,7 +166,7 @@ Closing the window leaves the tray icon, which can open the app, lock the vault 
 
 ## Browser extension
 
-The [README](../README.md#fill-logins-in-chromium) shows how to load it. The extension sends the address of the tab to `envault-gui`, which the browser starts as a native messaging host. The window lists the logins that have a website on the same host, each with its vault and a masked username such as `a***@example.com`. Two names that would look alike show one more character each, such as `al***@example.com` and `an***@example.com`. It picks none for you when there are several.
+The [README](../README.md#fill-logins-in-chromium) shows how to load it. The extension sends the address of the tab to `envault-gui`, which the browser starts as a native messaging host. The window lists the logins that have a website on the same host, each with its vault and a masked username such as `a***@example.com`. Two names that would look alike show one more character each, such as `al***@example.com` and `an***@example.com`. At least one character of a name stays hidden, so `ab@example.com` and `ac@example.com` read `***b***@example.com` and `***c***@example.com`, and a one-letter name reads `***@example.com`. It picks none for you when there are several.
 
 - Only an `https` page is filled, and only if the host of a website is exactly the host of the page. `www.example.com` and `example.com` differ, and so does another port. A website without `https://` counts as `https`; an `http://` one never matches. Write a non-ASCII host in its `xn--` (punycode) form.
 - On a page without a password field, the username is filled only if the page marks one field for it or only one field can take it.

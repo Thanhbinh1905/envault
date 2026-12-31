@@ -384,6 +384,14 @@ impl Sync {
         let next = match repo.fetch() {
             Ok(Some(next)) => next,
             Ok(None) => return failed(shared, session, name, view, SyncState::Refused),
+            // A server that does not answer says nothing about its new password.
+            Err(SyncState::Offline) if repo.password_needed()? => {
+                let view = failed(shared, session, name, view, SyncState::NewPassword)?;
+                return match replacement {
+                    Some(_) => Err(state_error(name, SyncState::Offline).into()),
+                    None => Ok(view),
+                };
+            }
             Err(state) => return failed(shared, session, name, view, state),
         };
         if let Some(old) = accepted
@@ -612,7 +620,7 @@ impl Sync {
             .filter_map(|id| Repo::new(&self.root, &id).ok())
             // Only an HTTPS pairing spends a link. An SSH address can be typed again.
             .filter_map(|repo| repo.address().ok())
-            .filter_map(|(address, computer)| computer.and(Some(address)))
+            .filter_map(|(address, computer)| Some((address, computer?)))
             .collect();
         Ok(Reply::Unfinished(addresses))
     }
@@ -1138,7 +1146,7 @@ fn failed(
 pub(super) fn state_error(name: &str, state: SyncState) -> Error {
     let action = match state {
         SyncState::Current => "check the vault before retrying",
-        SyncState::Offline => "check the connection to the server",
+        SyncState::Offline => "the server did not answer. Check the connection and try again",
         SyncState::Removed => "use a new pairing link to connect this computer again",
         SyncState::NewPassword => {
             &format!("enter it in the app or with `envault sync --refresh {name}`")

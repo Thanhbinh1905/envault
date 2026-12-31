@@ -28,6 +28,8 @@ window.ev { background: @ev_bg; color: @ev_ink; font-family: "Adwaita Sans", san
 .ev headerbar button.primary.header-action:focus-visible { outline-color: @ev_ink; outline-offset: 2px; }
 .ev button.primary:hover { background: mix(@ev_calmb, @ev_ink, 0.16); }
 .ev button.primary:disabled, .ev button.primary:disabled label { background: @ev_line; color: @ev_dim; opacity: 1; filter: none; }
+/* A busy form fades as a whole. */
+.sec :disabled button.primary:disabled { opacity: 0.5; }
 .ev button.ghost { background: none; border: 1px solid @ev_edge; color: @ev_ink; font-weight: 600; min-height: 32px; padding: 0 16px; }
 .ev button.ghost:hover, .ev button.quiet:hover, .ev headerbar button.image-button:hover { background: alpha(@ev_ink, 0.08); color: @ev_ink; }
 .ev button.del { background: none; color: @ev_hot; font-weight: 600; padding: 0 4px; text-decoration: underline; }
@@ -80,10 +82,10 @@ treeexpander expander { min-width: 18px; min-height: 18px; color: @ev_dim; }
 dialog.sec sheet, dialog.alert sheet { background: @ev_dlg; color: @ev_ink; border-radius: 8px; }
 dialog.sec headerbar { background: none; min-height: 40px; }
 .sec .nm { font-size: 19px; font-weight: 700; }
-.sec switch:not(:checked) { box-shadow: inset 0 0 0 1px @ev_edge; }
-.sec switch:checked { background: @ev_calmb; }
-.sec switch:checked:hover { background: mix(@ev_calmb, @ev_ink, 0.16); }
-.sec switch:focus-visible { outline: 2px solid @ev_calm; outline-offset: 1px; }
+.sec switch:not(:checked), .setp switch:not(:checked) { box-shadow: inset 0 0 0 1px @ev_edge; }
+.sec switch:checked, .setp switch:checked { background: @ev_calmb; }
+.sec switch:checked:hover, .setp switch:checked:hover { background: mix(@ev_calmb, @ev_ink, 0.16); }
+.sec switch:focus-visible, .setp switch:focus-visible { outline: 2px solid @ev_calm; outline-offset: 1px; }
 .sec .skipped:focus-visible { outline: 2px solid @ev_calm; outline-offset: 2px; }
 .sec .skipped scrollbar slider { min-height: 24px; }
 .held { border-top: 1px solid @ev_line; border-bottom: 1px solid @ev_line; min-height: 48px; }

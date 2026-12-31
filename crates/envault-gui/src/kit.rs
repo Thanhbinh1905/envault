@@ -227,6 +227,18 @@ pub fn password() -> gtk::PasswordEntry {
     entry.activates_default(true).hexpand(true).build()
 }
 
+/// For a window that closes too soon to clear the clipboard later.
+pub fn refuse_copy(entry: &gtk::PasswordEntry) {
+    if let Some(text) = entry.delegate().and_downcast::<gtk::Text>() {
+        for signal in ["copy-clipboard", "cut-clipboard"] {
+            text.connect_local(signal, false, move |values| {
+                values[0].get::<gtk::Text>().ok()?.stop_signal_emission_by_name(signal);
+                None
+            });
+        }
+    }
+}
+
 /// Lets the User type a wrong password again without clearing it first.
 pub fn retry(entry: &gtk::PasswordEntry) {
     entry.grab_focus();
@@ -278,8 +290,23 @@ pub fn problem() -> gtk::Label {
     label
 }
 
+/// Keeps a name such as `acme/my-wifi` on one line.
+fn unbroken(text: &str) -> String {
+    let mut joined = String::with_capacity(text.len());
+    let mut letters = text.chars().peekable();
+    let mut before = ' ';
+    while let Some(letter) = letters.next() {
+        joined.push(letter);
+        if matches!(letter, '/' | '-') && !before.is_whitespace() && letters.peek().is_some_and(|next| !next.is_whitespace()) {
+            joined.push('\u{2060}');
+        }
+        before = letter;
+    }
+    joined
+}
+
 pub fn show_problem(label: &gtk::Label, text: &str) {
-    label.set_label(text);
+    label.set_label(&unbroken(text));
     label.set_visible(!text.is_empty());
     if !text.is_empty() {
         label.announce(text, gtk::AccessibleAnnouncementPriority::High);
@@ -323,7 +350,7 @@ pub fn alert(heading: &str, body: &str, response: &str) -> adw::AlertDialog {
 }
 
 /// Puts the content under a close button. Enter in a field presses the default button.
-pub fn fill_dialog(dialog: &adw::Dialog, body: &gtk::Box) {
+pub fn fill_dialog(dialog: &adw::Dialog, body: &gtk::Box) -> adw::ToolbarView {
     body.set_margin_top(2);
     body.set_margin_bottom(24);
     body.set_margin_start(26);
@@ -334,6 +361,15 @@ pub fn fill_dialog(dialog: &adw::Dialog, body: &gtk::Box) {
     let scroller = gtk::ScrolledWindow::builder().hscrollbar_policy(gtk::PolicyType::Never).propagate_natural_height(true).child(body).build();
     let view = adw::ToolbarView::builder().content(&scroller).build();
     view.add_top_bar(&adw::HeaderBar::builder().show_title(false).build());
-    dialog.set_child(Some(&view));
+    // The toasts of the window would be behind a tall dialog. These show over the empty header.
+    // Their overlay lies beside the view, because one around it would take Escape from the dialog.
+    let toasts = adw::ToastOverlay::new();
+    toasts.set_valign(gtk::Align::Start);
+    let layers = gtk::Overlay::new();
+    layers.set_child(Some(&view));
+    layers.add_overlay(&toasts);
+    layers.set_measure_overlay(&toasts, false);
+    dialog.set_child(Some(&layers));
     class(dialog.clone(), "sec");
+    view
 }

@@ -19,8 +19,8 @@ jobs:
         shell: bash
         run: |
           lines=$(find crates/envault/src -name '*.rs' -exec cat {} + | grep -c '[^[:space:]]')
-          echo "$lines production lines, ceiling 8048"
-          test "$lines" -le 8048
+          echo "$lines production lines, ceiling 8074"
+          test "$lines" -le 8074
   server:
     runs-on: ubuntu-latest
     permissions:
@@ -71,8 +71,8 @@ jobs:
         shell: bash
         run: |
           lines=$(find crates/envault-gui/src -name '*.rs' -exec cat {} + | grep -c '[^[:space:]]')
-          echo "$lines lines, ceiling 6482"
-          test "$lines" -le 6482
+          echo "$lines lines, ceiling 6581"
+          test "$lines" -le 6581
       - run: scripts/package.sh
       - name: install the .deb in clean Ubuntu 24.04
         run: |

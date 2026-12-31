@@ -123,12 +123,14 @@ impl Window {
             if !is_enter || is_button {
                 return glib::Propagation::Proceed;
             }
-            if let Some(screen) = &*enter.screen.borrow()
-                && screen.allow.is_sensitive()
-            {
-                screen.allow.emit_clicked();
+            match &*enter.screen.borrow() {
+                Some(screen) if screen.allow.is_sensitive() => {
+                    screen.allow.emit_clicked();
+                    glib::Propagation::Stop
+                }
+                // Enter picks the focused login.
+                _ => glib::Propagation::Proceed,
             }
-            glib::Propagation::Stop
         });
         this.window.add_controller(keys);
         let close = Rc::clone(&this);
@@ -264,6 +266,7 @@ impl Window {
     fn screen(self: &Rc<Self>, logins: Vec<Login>, list: Option<gtk::ListBox>, verb: &str) -> Rc<Screen> {
         let password = kit::password();
         password.set_activates_default(false);
+        kit::refuse_copy(&password);
         let field = kit::field(&kit::label("Master password", "lab"), &password);
         field.set_visible(false);
         let allow_text = kit::label(verb, "bt");

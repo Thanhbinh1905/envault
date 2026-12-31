@@ -489,7 +489,7 @@ impl App {
     /// Runs `then` once the User has typed the master password again.
     pub fn confirm(self: &Rc<Self>, reason: &str, then: impl Fn() + 'static) {
         let dialog = adw::Dialog::builder().title("Master password").build();
-        let password = kit::password();
+        let password = self.password_box();
         let field = kit::field(&kit::label("Master password", "fl"), &password);
         let problem = kit::problem();
         let cancel = kit::button("Cancel", "ghost");
@@ -539,7 +539,9 @@ impl App {
         let toast = adw::Toast::builder().title(text).use_markup(false);
         // The news of the last action does not wait for the one before it.
         let toast = toast.priority(adw::ToastPriority::High);
-        self.toasts.add_toast(toast.timeout(3).build());
+        let dialog = self.window.visible_dialog().and_then(|dialog| dialog.child());
+        let toasts = dialog.and_then(|layers| layers.last_child()).and_downcast::<adw::ToastOverlay>();
+        toasts.as_ref().unwrap_or(&self.toasts).add_toast(toast.timeout(3).build());
     }
 
     pub fn copy(self: &Rc<Self>, value: &Secret) {
@@ -567,6 +569,13 @@ impl App {
             });
         });
         self.toast("Copied. Clears after 30 seconds.");
+    }
+
+    /// A box for a master password, which clears after a copy as a value does.
+    pub fn password_box(self: &Rc<Self>) -> gtk::PasswordEntry {
+        let entry = kit::password();
+        self.guard_value(&entry);
+        entry
     }
 
     /// Sends Ctrl+C and Ctrl+X in the box of a value through `copy`, so what they take clears too.

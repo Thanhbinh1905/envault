@@ -103,8 +103,12 @@ impl Page {
             add_row(&rows, false, &[&kit::label("Computers", ""), &kit::wrapped(note, "dim caption")], None);
         } else if let Some(computers) = &server.computers {
             let add = kit::button("Add a computer", "ghost");
-            let (this, vault) = (Rc::clone(self), name.to_owned());
-            add.connect_clicked(move |button| this.add_computer(&vault, button));
+            let (this, vault) = (Rc::downgrade(self), name.to_owned());
+            add.connect_clicked(move |button| {
+                if let Some(this) = this.upgrade() {
+                    this.add_computer(&vault, button);
+                }
+            });
             add_row(&rows, false, &[&kit::label("Computers", "")], Some(&add));
             for computer in computers {
                 let label = kit::wrapped(computer, "mono");
@@ -114,8 +118,12 @@ impl Page {
                 }
                 let remove = kit::button("Remove", "ghost");
                 kit::set_name(&remove, &format!("Remove {computer}"));
-                let (this, vault, computer) = (Rc::clone(self), name.to_owned(), computer.clone());
-                remove.connect_clicked(move |_| this.ask_remove(&vault, &computer));
+                let (this, vault, computer) = (Rc::downgrade(self), name.to_owned(), computer.clone());
+                remove.connect_clicked(move |_| {
+                    if let Some(this) = this.upgrade() {
+                        this.ask_remove(&vault, &computer);
+                    }
+                });
                 add_row(&rows, false, &[&label], Some(&remove));
             }
         } else {
@@ -135,11 +143,12 @@ impl Page {
 
     fn check_button(self: &Rc<Self>, name: &str) -> gtk::Button {
         let button = kit::button("Check now", "ghost");
-        let (this, name) = (Rc::clone(self), name.to_owned());
+        let (this, name) = (Rc::downgrade(self), name.to_owned());
         button.connect_clicked(move |button| {
+            let Some(this) = this.upgrade() else { return };
             button.set_sensitive(false);
             button.set_label("Checking…");
-            let (this, name) = (Rc::clone(&this), name.clone());
+            let name = name.clone();
             glib::spawn_future_local(async move {
                 let request = Request::Refresh { name: name.clone(), password: None, server_password: None };
                 if let Err(error) = this.app.send(|_| request).await {
@@ -178,10 +187,10 @@ impl Page {
         let app = Rc::clone(&self.app);
         let sheet = dialog.downgrade();
         copy.connect_clicked(move |_| {
-            app.copy(&link);
             if let Some(sheet) = sheet.upgrade() {
                 sheet.force_close();
             }
+            app.copy(&link);
         });
         let actions = kit::row(8, &[kit::spacer().upcast_ref(), close.upcast_ref(), copy.upcast_ref()]);
         let parts = [kit::wrapped("Add a computer", "sh").upcast(), kit::wrapped(hint, "dim").upcast(), text.upcast::<gtk::Widget>(), actions.upcast()];
@@ -218,8 +227,9 @@ impl Page {
     /// `is_only` is `None` when the server's computers are unknown.
     fn disconnect_button(self: &Rc<Self>, name: &str, is_only: Option<bool>) -> gtk::Button {
         let button = kit::button("Disconnect…", "ghost");
-        let (this, name) = (Rc::clone(self), name.to_owned());
+        let (this, name) = (Rc::downgrade(self), name.to_owned());
         button.connect_clicked(move |_| {
+            let Some(this) = this.upgrade() else { return };
             let mut body =
                 format!("The secrets of “{name}” leave this computer, and commands that use them stop working here. The server keeps the vault.");
             if is_only == Some(true) {
@@ -227,7 +237,7 @@ impl Page {
             }
             let alert = kit::alert(&format!("Disconnect {name}?"), &body, "Disconnect");
             alert.set_response_appearance("ok", adw::ResponseAppearance::Destructive);
-            let (this, name) = (Rc::clone(&this), name.clone());
+            let name = name.clone();
             let window = this.app.window.clone();
             alert.connect_response(Some("ok"), move |_, _| {
                 let (this, name) = (Rc::clone(&this), name.clone());

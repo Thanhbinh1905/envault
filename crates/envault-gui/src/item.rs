@@ -281,11 +281,9 @@ impl Form {
         // A long problem wraps in the width of the dialog and does not widen it.
         form.problem.set_max_width_chars(40);
         form.busy.controls(&form.controls);
-        kit::fill_dialog(&form.dialog, &kit::column(12, &[form.busy.widget.upcast_ref(), form.controls.upcast_ref()]));
+        let view = kit::fill_dialog(&form.dialog, &kit::column(12, &[form.busy.widget.upcast_ref(), form.controls.upcast_ref()]));
         // The buttons stay in view while the fields scroll.
-        if let Some(view) = form.dialog.child().and_downcast::<adw::ToolbarView>() {
-            view.add_bottom_bar(&kit::class(kit::column(8, &[form.problem.upcast_ref(), foot.upcast_ref()]), "foot"));
-        }
+        view.add_bottom_bar(&kit::class(kit::column(8, &[form.problem.upcast_ref(), foot.upcast_ref()]), "foot"));
         form.dialog.set_default_widget(Some(&form.save));
         form.connect();
         form.dialog.present(Some(&app.window));
