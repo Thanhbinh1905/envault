@@ -5,6 +5,8 @@ use std::{
     cell::{Cell, RefCell},
     collections::BTreeMap,
     io::{self, Read, Write},
+    os::unix::process::CommandExt,
+    process::{Command, Stdio},
     rc::Rc,
     time::Duration,
 };
@@ -154,14 +156,14 @@ impl Window {
     async fn show(self: &Rc<Self>, problem: &str) {
         if let Err(error) = self.load(problem).await {
             let text = kit::sentence(&error.message);
-            self.show_message("envault can’t fill this page", &text);
+            self.show_message("envault can’t fill this page", &text, false);
         }
     }
 
     async fn load(self: &Rc<Self>, problem: &str) -> Result<()> {
         let host = vault::page(&self.url)?;
         if daemon::status().await? == State::None {
-            self.show_message("There is no vault yet", "Open envault and create your vault first.");
+            self.show_message("There is no vault yet", "Create your vault in envault, then fill the page again.", true);
             return Ok(());
         }
         // Waits for the first checks after an unlock, so the list holds what the servers have.
@@ -183,20 +185,33 @@ impl Window {
             for note in closed_notes(&vaults) {
                 text = format!("{text}\n\n{note}");
             }
-            self.show_message(&format!("No login for {host}"), &text);
+            self.show_message(&format!("No login for {host}"), &text, true);
         } else {
             self.show_logins(&host, logins, &vaults, problem);
         }
         Ok(())
     }
 
-    fn show_message(self: &Rc<Self>, title: &str, text: &str) {
+    /// `can_open` offers the app, where the User can add what is missing.
+    fn show_message(self: &Rc<Self>, title: &str, text: &str, can_open: bool) {
         let close = key_button("Close", "Esc", "no");
         let this = Rc::clone(self);
         close.connect_clicked(move |_| this.close());
         let body = kit::class(kit::wrapped(text, ""), "reach");
         self.screen.take();
-        self.present(title, &[body.upcast_ref()], &[&close], close.upcast_ref());
+        let mut buttons = vec![close];
+        if can_open {
+            let open = key_button("Open envault", "Enter", "yes");
+            let this = Rc::clone(self);
+            open.connect_clicked(move |_| {
+                open_app();
+                this.close();
+            });
+            buttons.push(open);
+        }
+        let buttons: Vec<_> = buttons.iter().collect();
+        let focus = buttons[buttons.len() - 1].upcast_ref();
+        self.present(title, &[body.upcast_ref()], &buttons, focus);
     }
 
     fn show_locked(self: &Rc<Self>, host: &str, problem: &str) {
@@ -280,6 +295,8 @@ impl Window {
             let scroller = gtk::ScrolledWindow::builder()
                 .hscrollbar_policy(gtk::PolicyType::Never)
                 .propagate_natural_height(true)
+                // A scrollbar that hides would leave no sign of the logins below.
+                .overlay_scrolling(false)
                 .max_content_height(LIST_HEIGHT)
                 .child(list)
                 .build();
@@ -407,6 +424,14 @@ fn row(login: &Login, vaults: &BTreeMap<String, SyncState>) -> gtk::ListBoxRow {
     let username = if login.username.is_empty() { "No username" } else { &login.username };
     let lines = kit::column(2, &[head.upcast_ref(), kit::wrapped(username, "who").upcast_ref(), kit::wrapped(&login.prefix, "mono lab").upcast_ref()]);
     gtk::ListBoxRow::builder().child(&lines).build()
+}
+
+/// The app, which outlives this window and must not write into the pipe of the browser.
+fn open_app() {
+    let started = std::env::current_exe().and_then(|app| Command::new(app).stdin(Stdio::null()).stdout(Stdio::null()).process_group(0).spawn());
+    if let Err(error) = started {
+        eprintln!("envault-gui: cannot open the app: {error}");
+    }
 }
 
 /// A closed server vault can hold the login that the User looks for.

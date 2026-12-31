@@ -3,7 +3,11 @@ const HOST = 'io.github.thanhbinh1905.envault';
 const waiting = new Set();
 
 chrome.action.onClicked.addListener(async (tab) => {
-  if (waiting.has(tab.id)) return;
+  if (waiting.has(tab.id)) {
+    // The window can be behind the browser, where the User does not see it.
+    await show(tab.id, 'Answer in the envault window. Alt+Tab switches to it.', 'envault is waiting');
+    return;
+  }
   waiting.add(tab.id);
   try {
     const url = tab.url ?? '';
@@ -46,8 +50,8 @@ function explain(message) {
   return message;
 }
 
-async function show(tabId, message) {
-  await chrome.action.setPopup({ tabId, popup: `error.html#${encodeURIComponent(message)}` });
+async function show(tabId, message, title = 'Nothing was filled') {
+  await chrome.action.setPopup({ tabId, popup: `error.html#${new URLSearchParams({ title, message })}` });
   try {
     await chrome.action.openPopup();
     await chrome.action.setPopup({ tabId, popup: '' });

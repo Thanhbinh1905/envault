@@ -352,7 +352,7 @@ impl Open {
                     prefix: prefix.clone(),
                     title: item.title.clone(),
                     username: username
-                        .map(|entry| masked(&entry.value))
+                        .map(|entry| entry.value.clone())
                         .unwrap_or_default(),
                     reprompt: [username, password]
                         .into_iter()
@@ -360,6 +360,10 @@ impl Open {
                         .any(|entry| entry.reprompt),
                 });
             }
+        }
+        let full: Vec<Secret> = logins.iter().map(|login| login.username.clone()).collect();
+        for login in &mut logins {
+            login.username = masked(&login.username, &full);
         }
         logins
     }
@@ -1269,15 +1273,35 @@ impl Approvals {
     }
 }
 
-/// The first character and the domain, such as `a***@example.com`.
-fn masked(username: &str) -> Secret {
+/// The first character and the domain, such as `a***@example.com`. Names that would look alike
+/// also show the first character in which they differ, such as `al***` and `an***`.
+fn masked(username: &str, listed: &[Secret]) -> Secret {
     // A leading `@` marks a handle, not a domain.
-    let at = username.rfind('@').filter(|&at| at > 0);
-    let at = at.unwrap_or(username.len());
-    let (name, domain) = username.split_at(at);
-    let first: String = name.chars().take(1).collect();
-    let stars = if username.is_empty() { "" } else { "***" };
-    Secret::new(format!("{first}{stars}{domain}"))
+    fn parts(username: &str) -> (Vec<char>, &str) {
+        let at = username.rfind('@').filter(|&at| at > 0);
+        let (name, domain) = username.split_at(at.unwrap_or(username.len()));
+        (name.chars().collect(), domain)
+    }
+    let (name, domain) = parts(username);
+    if name.is_empty() {
+        return Secret::default();
+    }
+    let mut shown = BTreeSet::from([0]);
+    for other in listed {
+        let (other, theirs) = parts(other);
+        if theirs == domain && other.first() == name.first() {
+            shown.extend((1..name.len()).find(|&at| other.get(at) != name.get(at)));
+        }
+    }
+    let (mut text, mut next) = (String::new(), 0);
+    for at in shown {
+        if at > next {
+            text.push_str("***");
+        }
+        text.push(name[at]);
+        next = at + 1;
+    }
+    Secret::new(format!("{text}***{domain}"))
 }
 
 /// The host of an `https` address, with its port unless that is 443. A website of an item

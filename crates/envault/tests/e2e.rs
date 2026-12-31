@@ -1145,10 +1145,13 @@ fn a_login_is_filled_only_for_the_exact_https_host_of_its_websites() {
     fs::write(lab.home.join("value"), "made-up-password").unwrap();
     lab.succeeds(
         "set acme/shop/USERNAME",
-        &["ana@example.com", password, password],
+        &["alice@example.com", password, password],
     );
     lab.succeeds(item, &[password]);
     lab.succeeds(set, &[]);
+    fs::write(lab.home.join("value"), "anna@example.com").unwrap();
+    lab.succeeds(&item.replace("acme/shop", "acme/other"), &[password]);
+    lab.succeeds("set acme/other/USERNAME --stdin < value", &[]);
 
     let ask = |request: Request| {
         let socket = lab.home.join(".local/share/envault/envault.sock");
@@ -1167,8 +1170,8 @@ fn a_login_is_filled_only_for_the_exact_https_host_of_its_websites() {
     let Reply::Logins(found) = logins("https://shop.example.com/account?next=1") else {
         panic!("no logins");
     };
-    assert_eq!(found.len(), 1);
-    assert_eq!(found[0].username.as_str(), "a***@example.com");
+    let names: Vec<_> = found.iter().map(|login| login.username.as_str()).collect();
+    assert_eq!(names, ["an***@example.com", "al***@example.com"]);
     for other in [
         "https://example.com/",
         "https://www.shop.example.com/",
@@ -1187,6 +1190,6 @@ fn a_login_is_filled_only_for_the_exact_https_host_of_its_websites() {
         panic!("not filled");
     };
     assert_eq!(values.len(), 2);
-    assert_eq!(values[0].1.as_str(), "ana@example.com");
+    assert_eq!(values[0].1.as_str(), "alice@example.com");
     assert_eq!(values[1].1.as_str(), "made-up-password");
 }
