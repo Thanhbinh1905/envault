@@ -166,6 +166,7 @@ impl Dialog {
             modes.append(button);
         }
         let body = &self.controls;
+        self.app.guard_value(&self.value);
         match &self.name {
             Name::Stored(path) => {
                 let (prefix, name) = vault::split_name(path);

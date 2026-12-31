@@ -27,6 +27,8 @@ use crate::{
 };
 
 const TICK: Duration = Duration::from_secs(2);
+const CLEAR_SECONDS: u32 = 30;
+const VALUE_CLASS: &str = "secret-value";
 
 /// What the User typed in an open form and did not save.
 pub enum Edit {
@@ -105,6 +107,7 @@ impl App {
         app.add_actions(application);
         app.watch_use();
         app.watch_screen_lock(application);
+        app.watch_selection();
 
         let this = Rc::clone(&app);
         app.window.connect_close_request(move |window| {
@@ -547,7 +550,7 @@ impl App {
         self.clipboard_generation.set(generation);
         self.clipboard_value.replace(Some(copied.clone()));
         let this = Rc::downgrade(self);
-        glib::timeout_add_seconds_local_once(30, move || {
+        glib::timeout_add_seconds_local_once(CLEAR_SECONDS, move || {
             let this = this.clone();
             let clipboard = clipboard.clone();
             let copied = copied.clone();
@@ -564,6 +567,67 @@ impl App {
             });
         });
         self.toast("Copied. Clears after 30 seconds.");
+    }
+
+    /// Sends Ctrl+C and Ctrl+X in the box of a value through `copy`, so what they take clears too.
+    pub fn guard_value(self: &Rc<Self>, input: &impl IsA<gtk::Widget>) {
+        let input = input.upcast_ref::<gtk::Widget>();
+        if let Some(view) = input.downcast_ref::<gtk::TextView>() {
+            view.add_css_class(VALUE_CLASS);
+            for (signal, is_cut) in [("copy-clipboard", false), ("cut-clipboard", true)] {
+                let app = Rc::downgrade(self);
+                view.connect_local(signal, false, move |values| {
+                    let view: gtk::TextView = values[0].get().ok()?;
+                    let buffer = view.buffer();
+                    let (start, end) = buffer.selection_bounds()?;
+                    view.stop_signal_emission_by_name(signal);
+                    app.upgrade()?.copy(&Secret::new(buffer.text(&start, &end, false).into()));
+                    if is_cut {
+                        buffer.delete_selection(true, view.is_editable());
+                    }
+                    None
+                });
+            }
+        } else if let Some(text) = input.clone().dynamic_cast::<gtk::Editable>().ok().and_then(|entry| entry.delegate()).and_downcast::<gtk::Text>() {
+            text.add_css_class(VALUE_CLASS);
+            for (signal, is_cut) in [("copy-clipboard", false), ("cut-clipboard", true)] {
+                let app = Rc::downgrade(self);
+                text.connect_local(signal, false, move |values| {
+                    let text: gtk::Text = values[0].get().ok()?;
+                    let (start, end) = text.selection_bounds()?;
+                    // A masked box refuses to copy by itself.
+                    if !text.property::<bool>("visibility") {
+                        return None;
+                    }
+                    text.stop_signal_emission_by_name(signal);
+                    app.upgrade()?.copy(&Secret::new(text.chars(start, end).into()));
+                    if is_cut {
+                        text.delete_text(start, end);
+                    }
+                    None
+                });
+            }
+        }
+    }
+
+    /// A selection in the box of a value can be pasted with the middle button, so it leaves the
+    /// primary selection as a copy leaves the clipboard. Taking it away at once would also undo the
+    /// selection.
+    fn watch_selection(self: &Rc<Self>) {
+        let window = self.window.downgrade();
+        let generation = Rc::new(Cell::new(0_u64));
+        self.window.primary_clipboard().connect_changed(move |primary| {
+            generation.set(generation.get().wrapping_add(1));
+            let is_value = window.upgrade().and_then(|window| gtk::prelude::RootExt::focus(&window)).is_some_and(|focus| focus.has_css_class(VALUE_CLASS));
+            if is_value && primary.is_local() && primary.content().is_some() {
+                let (primary, generation, selected) = (primary.clone(), Rc::clone(&generation), generation.get());
+                glib::timeout_add_seconds_local_once(CLEAR_SECONDS, move || {
+                    if generation.get() == selected && primary.is_local() {
+                        let _ = primary.set_content(None::<&gdk::ContentProvider>);
+                    }
+                });
+            }
+        });
     }
 
     pub fn copy_name(&self, name: &str) {

@@ -571,7 +571,7 @@ impl Main {
         self.results.set_visible_child_name(page);
         let noun = kind.map_or("secret", |kind| kind.map_or("secret", item::noun));
         self.nothing.set_label(&if wanted.is_empty() { format!("No {noun}s yet") } else { format!("No {noun} matches “{wanted}”") });
-        self.add_kind.set_label(&format!("Add {} {noun}", if noun.starts_with('S') { "an" } else { "a" }));
+        self.add_kind.set_label(&format!("Add {}", kind.flatten().map_or_else(|| "a secret".to_owned(), item::a_noun)));
         self.add_kind.set_action_name(Some(&format!("app.add-{}", kind.flatten().map_or("secret", ItemType::name))));
 
         let place = self.scroller.vadjustment();

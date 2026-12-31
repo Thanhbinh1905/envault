@@ -61,6 +61,10 @@ pub fn noun(kind: ItemType) -> &'static str {
     }
 }
 
+pub fn a_noun(kind: ItemType) -> String {
+    format!("{} {}", if kind == ItemType::SshKey { "an" } else { "a" }, noun(kind))
+}
+
 /// What the User typed and did not save.
 #[derive(Clone)]
 pub struct Draft {
@@ -147,7 +151,7 @@ impl Form {
         let vaults: Vec<_> = app.vaults().into_iter().map(|(name, _)| name).collect();
         let places: Vec<_> = std::iter::once("This computer").chain(vaults.iter().map(String::as_str)).collect();
         let is_new = prefix.is_none();
-        let title = prefix.map_or_else(|| format!("Add a {}", noun(kind)), str::to_owned);
+        let title = prefix.map_or_else(|| format!("Add {}", a_noun(kind)), str::to_owned);
         let controls = kit::column(10, &[]);
         let mut inputs = Vec::new();
 
@@ -182,7 +186,7 @@ impl Form {
             inputs.push(Input::Line(entry.clone().upcast()));
         }
 
-        for (_, text, shape) in fields(kind) {
+        for (field, text, shape) in fields(kind) {
             let label = kit::label(text, "fl");
             let line = kit::row(2, &[]);
             let input = if *shape == Shape::Text {
@@ -193,7 +197,8 @@ impl Form {
                 let scroller = kit::class(scroller.child(&view).hexpand(true).build(), "text");
                 line.append(&scroller);
                 // A key is as secret as a password, so a stored one shows only on demand.
-                if *text == "Private key" && !is_new {
+                let is_stored = prefix.is_some_and(|prefix| app.main().is_some_and(|main| main.has(&format!("{prefix}/{field}"))));
+                if *text == "Private key" && is_stored {
                     scroller.set_visible(false);
                     let reveal = kit::button("Show private key", "ghost");
                     let (shown, view) = (scroller.clone(), view.clone());
@@ -205,6 +210,7 @@ impl Form {
                     line.append(&reveal);
                 }
                 controls.append(&kit::column(5, &[label.upcast_ref(), line.upcast_ref()]));
+                app.guard_value(&view);
                 Input::Text(view.buffer())
             } else {
                 let input: gtk::Widget = match shape {
@@ -215,6 +221,7 @@ impl Form {
                 let field = kit::field(&label, &input);
                 field.remove(&input);
                 line.append(&input);
+                app.guard_value(&input);
                 if *shape == Shape::Generated {
                     line.append(&kit::generate_button(&editable, text));
                 }
@@ -271,6 +278,8 @@ impl Form {
         for part in [kit::spacer().upcast_ref::<gtk::Widget>(), form.close.upcast_ref(), form.save.upcast_ref()] {
             foot.append(part);
         }
+        // A long problem wraps in the width of the dialog and does not widen it.
+        form.problem.set_max_width_chars(40);
         form.busy.controls(&form.controls);
         kit::fill_dialog(&form.dialog, &kit::column(12, &[form.busy.widget.upcast_ref(), form.controls.upcast_ref()]));
         // The buttons stay in view while the fields scroll.
@@ -294,6 +303,9 @@ impl Form {
             let changed = move || {
                 if let Some(this) = this.upgrade() {
                     kit::show_problem(&this.problem, "");
+                    if let Input::Line(name) = &this.inputs[NAME] {
+                        name.remove_css_class("err");
+                    }
                     this.update();
                 }
             };
@@ -316,7 +328,6 @@ impl Form {
         if let Input::Line(name) = &self.inputs[NAME] {
             let this = Rc::downgrade(self);
             name.connect_changed(move |name| {
-                name.remove_css_class("err");
                 if let Some(this) = this.upgrade() {
                     kit::follow_vault(&name.text(), &this.store, &this.vaults, &this.store_before_name);
                 }
@@ -348,20 +359,43 @@ impl Form {
         let this = Rc::downgrade(self);
         self.save.connect_clicked(move |_| {
             let Some(this) = this.upgrade() else { return };
-            let is_login_moved = this.kind == ItemType::Login && this.prefix.borrow().is_some() && this.saved.borrow()[SITES] != this.snapshot()[SITES];
-            if is_login_moved {
-                // The websites decide where a login may be filled.
-                let form = Rc::clone(&this);
-                this.app.confirm("Changing the websites of a login needs your master password.", move || Rc::clone(&form).submit());
-            } else {
-                this.submit();
+            let emptied = this.emptied();
+            if emptied.is_empty() {
+                return this.check_sites();
             }
+            let body = format!("Saving deletes: {}. Commands that name a deleted field will fail. There is no undo.", emptied.join(", "));
+            let alert = kit::alert("Delete what you emptied?", &body, "Save and delete");
+            alert.set_response_appearance("ok", adw::ResponseAppearance::Destructive);
+            let form = Rc::clone(&this);
+            alert.connect_response(Some("ok"), move |_, _| Rc::clone(&form).check_sites());
+            alert.present(Some(&this.dialog));
         });
         let this = Rc::downgrade(self);
         self.dialog.connect_closed(move |_| {
             let Some(this) = this.upgrade() else { return };
             this.app.closed_editor(Rc::as_ptr(&this).cast());
         });
+    }
+
+    /// The fields that a save would delete. A save that empties all of them is refused instead.
+    fn emptied(&self) -> Vec<&'static str> {
+        let (saved, typed) = (self.saved.borrow(), self.snapshot());
+        if typed[FIELDS..self.inputs.len()].iter().all(|value| value.is_empty()) {
+            return Vec::new();
+        }
+        let fields = fields(self.kind).iter().enumerate();
+        fields.filter(|(at, _)| !saved[FIELDS + at].is_empty() && typed[FIELDS + at].is_empty()).map(|(_, (_, text, _))| *text).collect()
+    }
+
+    fn check_sites(self: Rc<Self>) {
+        let is_login_moved = self.kind == ItemType::Login && self.prefix.borrow().is_some() && self.saved.borrow()[SITES] != self.snapshot()[SITES];
+        if is_login_moved {
+            // The websites decide where a login may be filled.
+            let form = Rc::clone(&self);
+            self.app.confirm("Changing the websites of a login needs your master password.", move || Rc::clone(&form).submit());
+        } else {
+            self.submit();
+        }
     }
 
     fn snapshot(&self) -> Vec<Secret> {
@@ -449,7 +483,7 @@ impl Form {
 
     fn fail(&self, error: &Error) {
         kit::show_problem(&self.problem, &kit::sentence(&error.message));
-        let is_name = ["is not a prefix", "already holds secrets"].iter().any(|text| error.message.contains(text));
+        let is_name = ["Enter a name", "A name takes", "already holds secrets"].iter().any(|text| error.message.contains(text));
         if is_name
             && self.prefix.borrow().is_none()
             && let Input::Line(name) = &self.inputs[NAME]
@@ -490,6 +524,14 @@ impl Form {
             Some(prefix) => prefix.clone(),
             None => {
                 let name = typed[NAME].trim().trim_end_matches('/').to_owned();
+                if name.is_empty() {
+                    return Err(Error::needs_fix("Enter a name, such as shop or acme/prod"));
+                }
+                if vault::check_prefix(&name).is_err() {
+                    return Err(Error::needs_fix(
+                        "A name takes letters, digits, dots, hyphens and underscores, with / between parts, such as acme/my-wifi",
+                    ));
+                }
                 let vault = (self.store.selected() as usize).checked_sub(1).and_then(|at| self.vaults.get(at));
                 match vault {
                     Some(vault) if !name.starts_with(&format!("{vault}/")) => format!("{vault}/{name}"),
@@ -503,7 +545,6 @@ impl Form {
             return Err(Error::needs_fix(format!("Fill in at least one field of the {}", noun(self.kind))));
         }
         if stored.is_none() {
-            vault::check_prefix(&prefix)?;
             if self.app.main().is_some_and(|main| main.holds(&prefix)) {
                 return Err(Error::needs_fix(format!("{prefix} already holds secrets. Open it in the list, or choose another name")));
             }
