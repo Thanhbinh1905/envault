@@ -453,14 +453,15 @@ impl Vault {
                 value,
                 password,
                 new_password,
-            } => self.set(name, Some(value), None, password, new_password),
+            } => self.set(name, Some(value), (None, None), password, new_password),
             Request::Save {
                 name,
                 value,
                 mode,
+                reprompt,
                 password,
                 new_password,
-            } => self.set(name, value, mode, password, new_password),
+            } => self.set(name, value, (mode, reprompt), password, new_password),
             Request::Import {
                 secrets,
                 prefix_is_chosen,
@@ -558,11 +559,14 @@ impl Vault {
         let open = self.authorized(password, Need::Password)?;
         let servers = open.servers.values();
         let servers = servers.filter_map(|view| view.content.as_ref());
-        let items = std::iter::once(&open.content)
-            .chain(servers.map(|content| &**content))
-            .flat_map(|content| content.items.clone())
-            .collect();
-        Ok(Reply::Items(items))
+        let contents = std::iter::once(&open.content).chain(servers.map(|content| &**content));
+        let (mut items, mut reprompt) = (BTreeMap::new(), BTreeSet::new());
+        for content in contents {
+            items.extend(content.items.clone());
+            let marked = content.secrets.iter().filter(|(_, entry)| entry.reprompt);
+            reprompt.extend(marked.map(|(name, _)| name.clone()));
+        }
+        Ok(Reply::Items { items, reprompt })
     }
 
     fn save_item(
@@ -633,7 +637,7 @@ impl Vault {
         &mut self,
         name: String,
         value: Option<Secret>,
-        mode: Option<Mode>,
+        (mode, reprompt): (Option<Mode>, Option<bool>),
         password: Option<Secret>,
         new_password: Option<Secret>,
     ) -> Outcome {
@@ -641,7 +645,7 @@ impl Vault {
         if let Some(value) = &value {
             check_value(value)?;
         }
-        if value.is_none() && mode.is_none() {
+        if value.is_none() && mode.is_none() && reprompt.is_none() {
             return Err(Error::needs_fix("a save needs a value or a mode").into());
         }
         let exists = match self.opened() {
@@ -675,6 +679,7 @@ impl Vault {
             if let Some(mode) = mode {
                 entry.mode = mode;
             }
+            entry.reprompt = reprompt.unwrap_or(entry.reprompt);
             content.secrets.insert(name, entry);
         })?;
         Ok(if exists { Reply::Replaced } else { Reply::Done })

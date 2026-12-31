@@ -14,7 +14,10 @@ use envault::{
 };
 use gtk::glib;
 
-use crate::{app::App, kit, moving, window};
+use crate::{
+    app::{self, App, Editor},
+    kit, moving, window,
+};
 
 /// What the User typed and did not save.
 pub struct Edit {
@@ -23,6 +26,8 @@ pub struct Edit {
     /// `None` if only the mode changed, because the stored value can change until the next sign-in.
     value: Option<Secret>,
     mode: Mode,
+    /// `None` if the User left the box as it was, because the stored mark can change until the next sign-in.
+    reprompt: Option<bool>,
     /// The server vault that a new secret goes to.
     store: Option<String>,
     chose_mode: bool,
@@ -53,6 +58,8 @@ pub struct Dialog {
     value_label: gtk::Label,
     controls: gtk::Box,
     modes: Vec<(Mode, gtk::ToggleButton)>,
+    check: gtk::CheckButton,
+    stored_check: bool,
     /// What the vault holds, once it is known.
     stored: RefCell<Option<Secret>>,
     stored_mode: Mode,
@@ -76,7 +83,8 @@ impl Dialog {
 
     pub fn resume(app: &Rc<App>, edit: Edit) {
         let name = if edit.is_new { Self::new_name() } else { Name::Stored(edit.name.clone()) };
-        let (mode, held) = app.stored(&edit.name);
+        let main = app.main();
+        let (mode, held) = main.map_or((Mode::Always, Vec::new()), |main| (main.mode(&edit.name), main.held(&edit.name)));
         Self::open(app, name, mode, &held, Some(edit));
     }
 
@@ -100,6 +108,9 @@ impl Dialog {
         }
         let vaults: Vec<_> = app.vaults().into_iter().map(|(name, _)| name).collect();
         let places: Vec<_> = std::iter::once("This computer").chain(vaults.iter().map(String::as_str)).collect();
+        let stored_check = matches!(&name, Name::Stored(path) if app.main().is_some_and(|main| main.reprompt(path)));
+        let check = kit::check();
+        check.set_active(stored_check);
         let this = Rc::new(Self {
             app: Rc::clone(app),
             store: gtk::DropDown::from_strings(&places),
@@ -112,6 +123,8 @@ impl Dialog {
             value_label: kit::label("Value", "fl"),
             controls: kit::column(18, &[]),
             modes,
+            check,
+            stored_check,
             stored: RefCell::default(),
             stored_mode: mode,
             chose_mode: Cell::new(false),
@@ -126,7 +139,7 @@ impl Dialog {
         this.build(held);
         this.connect();
         this.dialog.present(Some(&app.window));
-        app.dialog.replace(Some(Rc::clone(&this)));
+        app.dialog.replace(Some(Rc::clone(&this) as Rc<dyn Editor>));
         match (&this.name, edit) {
             (Name::New(entry), edit) => {
                 if let Some(edit) = edit {
@@ -135,6 +148,9 @@ impl Dialog {
                     if edit.chose_mode {
                         this.set_mode(edit.mode);
                         this.chose_mode.set(true);
+                    }
+                    if let Some(reprompt) = edit.reprompt {
+                        this.check.set_active(reprompt);
                     }
                     let at = this.vaults.iter().position(|vault| Some(vault) == edit.store.as_ref());
                     this.store.set_selected(at.map_or(0, |at| at as u32 + 1));
@@ -153,6 +169,7 @@ impl Dialog {
             modes.append(button);
         }
         let body = &self.controls;
+        self.app.guard_value(&self.value);
         match &self.name {
             Name::Stored(path) => {
                 let (prefix, name) = vault::split_name(path);
@@ -164,6 +181,7 @@ impl Dialog {
                 let name = kit::row(8, &[name.upcast_ref(), named.upcast_ref()]);
                 body.append(&kit::column(1, &[prefix.upcast_ref(), name.upcast_ref()]));
                 body.append(&kit::field(&self.value_label, &self.value));
+                let generate = kit::generate_button(&self.value, "value");
                 let copy = kit::icon_button("edit-copy", "Copy the value");
                 let this = Rc::downgrade(self);
                 copy.connect_clicked(move |_| {
@@ -173,7 +191,7 @@ impl Dialog {
                 });
                 if let Some(field) = self.value.parent().and_downcast::<gtk::Box>() {
                     field.remove(&self.value);
-                    field.append(&kit::row(2, &[self.value.upcast_ref(), copy.upcast_ref()]));
+                    field.append(&kit::row(2, &[self.value.upcast_ref(), generate.upcast_ref(), copy.upcast_ref()]));
                 }
             }
             Name::New(entry) => {
@@ -181,13 +199,18 @@ impl Dialog {
                 let name = kit::field(&kit::label("Name", "fl"), entry);
                 name.append(&self.saved_as);
                 body.append(&name);
-                body.append(&kit::field(&self.value_label, &self.value));
+                let value = kit::field(&self.value_label, &self.value);
+                value.remove(&self.value);
+                let generate = kit::generate_button(&self.value, "value");
+                value.append(&kit::row(2, &[self.value.upcast_ref(), generate.upcast_ref()]));
+                body.append(&value);
                 if !self.vaults.is_empty() {
                     body.append(&kit::field(&kit::label("Store in", "fl"), &self.store));
                 }
             }
         }
         body.append(&kit::field(&kit::label("When a command uses it", "fl"), &modes));
+        body.append(&self.check);
         if !held.is_empty() {
             body.append(&self.held(held));
         }
@@ -291,14 +314,7 @@ impl Dialog {
             entry.connect_changed(move |_| {
                 field.remove_css_class("err");
                 if let Some(this) = this.upgrade() {
-                    // A name that starts with a vault's goes there, so the choice says so.
-                    let first = field.text().trim().split_once('/').map(|(first, _)| first.to_owned());
-                    if let Some(at) = this.vaults.iter().position(|vault| Some(vault) == first.as_ref()) {
-                        this.store_before_name.set(this.store_before_name.get().or(Some(this.store.selected())));
-                        this.store.set_selected(at as u32 + 1);
-                    } else if let Some(before) = this.store_before_name.take() {
-                        this.store.set_selected(before);
-                    }
+                    kit::follow_vault(&field.text(), &this.store, &this.vaults, &this.store_before_name);
                     kit::show_problem(&this.problem, "");
                     if !this.chose_mode.get() {
                         this.set_mode(this.app.new_mode(&this.path()));
@@ -307,6 +323,8 @@ impl Dialog {
                 }
             });
         }
+        let changed = update(self);
+        self.check.connect_toggled(move |_| changed());
         for (_, button) in &self.modes {
             let changed = update(self);
             button.connect_toggled(move |_| changed());
@@ -345,16 +363,14 @@ impl Dialog {
         let this = Rc::downgrade(self);
         self.dialog.connect_closed(move |_| {
             let Some(this) = this.upgrade() else { return };
-            let open = this.app.dialog.borrow().clone();
-            if open.is_some_and(|open| Rc::ptr_eq(&open, &this)) {
-                this.app.dialog.take();
-            }
+            this.app.closed_editor(Rc::as_ptr(&this).cast());
         });
     }
 
     /// Fetches the stored value, then puts a kept edit on top of it.
     fn load(self: &Rc<Self>, edit: Option<Edit>) {
         self.value.set_sensitive(false);
+        self.check.set_sensitive(false);
         for (_, mode) in &self.modes {
             mode.set_sensitive(false);
         }
@@ -367,8 +383,12 @@ impl Dialog {
                     if let Some(edit) = edit {
                         this.set_value(edit.value.as_ref());
                         this.set_mode(edit.mode);
+                        if let Some(reprompt) = edit.reprompt {
+                            this.check.set_active(reprompt);
+                        }
                         this.value.set_sensitive(true);
                     }
+                    this.check.set_sensitive(true);
                     for (_, mode) in &this.modes {
                         mode.set_sensitive(true);
                     }
@@ -381,8 +401,12 @@ impl Dialog {
             if let Some(edit) = edit {
                 this.set_value(edit.value.as_ref());
                 this.set_mode(edit.mode);
+                if let Some(reprompt) = edit.reprompt {
+                    this.check.set_active(reprompt);
+                }
             }
             this.value.set_sensitive(true);
+            this.check.set_sensitive(true);
             for (_, mode) in &this.modes {
                 mode.set_sensitive(true);
             }
@@ -434,21 +458,28 @@ impl Dialog {
         }
     }
 
-    pub fn edit(&self) -> Option<Edit> {
+    fn edit(&self) -> Option<Edit> {
         let is_new = matches!(self.name, Name::New(_));
         let name = match &self.name {
             Name::Stored(path) => path.clone(),
             Name::New(entry) => entry.text().trim().to_owned(),
         };
-        let is_changed = if is_new { self.has_new_value() || !name.is_empty() } else { self.has_new_value() || self.mode() != self.stored_mode };
+        let is_other = self.mode() != self.stored_mode || self.check.is_active() != self.stored_check;
+        let is_changed = if is_new { self.has_new_value() || !name.is_empty() } else { self.has_new_value() || is_other };
         is_changed.then(|| Edit {
             is_new,
             name,
             value: self.has_new_value().then(|| kit::text(&self.value)),
             mode: self.mode(),
+            reprompt: self.check_change(),
             store: self.chosen_vault().cloned(),
             chose_mode: self.chose_mode.get(),
         })
+    }
+
+    fn check_change(&self) -> Option<bool> {
+        let is_checked = self.check.is_active();
+        (is_checked != self.stored_check).then_some(is_checked)
     }
 
     fn update(&self) {
@@ -466,9 +497,7 @@ impl Dialog {
                 let typed = entry.text();
                 let typed = typed.trim();
                 let path = self.path();
-                // A name that starts with a vault's goes there, so there is nothing to choose.
                 let named = self.vaults.iter().find(|vault| typed.starts_with(&format!("{vault}/")));
-                self.store.set_sensitive(named.is_none());
                 self.saved_as.set_label(&match named {
                     Some(vault) => format!("Goes to {vault}, because the name starts with {vault}/"),
                     None => format!("Saved as {path}"),
@@ -526,7 +555,8 @@ impl Dialog {
         // An untouched default stays unsent, so the daemon applies the item it holds now.
         let is_chosen = if is_new { self.chose_mode.get() } else { mode != self.stored_mode };
         let mode = is_chosen.then_some(mode);
-        let set = |password: Option<Secret>| Request::Save { name: name.clone(), value: value.clone(), mode, password, new_password: None };
+        let reprompt = self.check_change();
+        let set = |password| Request::Save { name: name.clone(), value: value.clone(), mode, reprompt, password, new_password: None };
         let reply = if is_new { self.app.store_new(set).await? } else { self.app.send(set).await? };
         match reply {
             Reply::Done | Reply::Replaced => {}
@@ -586,5 +616,11 @@ impl Dialog {
             });
         });
         alert.present(Some(&self.dialog));
+    }
+}
+
+impl Editor for Dialog {
+    fn unsaved(&self) -> Option<app::Edit> {
+        self.edit().map(app::Edit::Secret)
     }
 }

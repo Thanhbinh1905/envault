@@ -96,6 +96,20 @@ dialog.alert button.destructive-action:hover { background: mix(@ev_hotb, @ev_ink
 dialog.alert .heading-bin label { font-family: "Gentium", "Gentium Basic", "Gentium Plus", serif; }
 .ev toast { background: @ev_raise; color: @ev_ink; border: 1px solid @ev_edge; border-radius: 3px; }
 .signin { min-width: 330px; }
+.ev headerbar menubutton.header-action > button { min-width: 34px; min-height: 34px; padding: 0; background: @ev_calmb; color: @ev_calmf; }
+.ev headerbar menubutton.header-action > button:hover, .ev headerbar menubutton.header-action > button:checked { background: mix(@ev_calmb, @ev_ink, 0.16); color: @ev_calmf; }
+.ev headerbar menubutton.header-action > button:focus-visible { outline: 2px solid @ev_ink; outline-offset: 2px; }
+.ev popover.menu modelbutton { color: @ev_ink; min-height: 32px; min-width: 120px; border-radius: 3px; }
+.ev popover.menu modelbutton:hover, .ev popover.menu modelbutton:selected { background: @ev_sel; }
+.kinds { padding: 0 20px 8px; }
+.ev popover.menu > arrow { background: @ev_dlg; border: 1px solid @ev_edge; }
+.sec .foot { padding: 10px 26px 18px; }
+.sec checkbutton check { border: 1px solid @ev_edge; background: @ev_inp; box-shadow: none; }
+.sec checkbutton check:checked, .sec checkbutton check:indeterminate { background: @ev_calmb; border-color: @ev_calmb; color: @ev_calmf; }
+.sec .text { background: @ev_inp; border-bottom: 1px solid @ev_edge; }
+.sec .text:focus-within { border-bottom: 2px solid @ev_calm; }
+.sec textview, .sec textview text { background: transparent; color: @ev_ink; }
+.sec textview { padding: 8px; }
 
 /* The approval popup */
 window.pop { background: @ev_pop; color: @ev_ink; border-radius: 12px; font-family: "Adwaita Sans", sans-serif; font-size: 14.5px; }

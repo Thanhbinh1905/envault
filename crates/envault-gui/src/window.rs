@@ -1,7 +1,7 @@
 //! The main view: the sidebar, the list of secrets and the settings.
 
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     collections::{BTreeMap, BTreeSet},
     rc::Rc,
 };
@@ -11,13 +11,13 @@ use envault::{
     error::{Error, Result},
     ipc::{Reply, Request, Secret, SyncState},
     mapping::Mapping,
-    vault::{self, Item, Mode},
+    vault::{self, Item, ItemType, Mode},
 };
 use gtk::{gio, glib, pango};
 
 use crate::{
     app::App,
-    connect, kit, moving,
+    connect, item, kit, moving,
     secret::Dialog,
     server,
     settings::Page as SettingsPage,
@@ -52,6 +52,12 @@ pub struct Main {
     tabs: gtk::ListBox,
     title: gtk::Label,
     items: RefCell<BTreeMap<String, Item>>,
+    /// The secrets that ask for the master password before the app shows or copies them.
+    marked: RefCell<BTreeSet<String>>,
+    /// The type that the list shows: `None` is all, `Some(None)` plain secrets.
+    kind: Cell<Option<Option<ItemType>>>,
+    kinds: gtk::Box,
+    add_kind: gtk::Button,
     rows: RefCell<Option<gtk::TreeListModel>>,
 }
 
@@ -100,6 +106,10 @@ impl Main {
             tabs: gtk::ListBox::builder().selection_mode(gtk::SelectionMode::None).margin_top(6).build(),
             title: kit::label("Secrets", "ttl"),
             items: RefCell::default(),
+            marked: RefCell::default(),
+            kind: Cell::default(),
+            kinds: kit::class(kit::row(3, &[]), "modes kinds"),
+            add_kind: kit::button("", "ghost"),
             rows: RefCell::default(),
         });
         main.build();
@@ -128,7 +138,11 @@ impl Main {
         self.add_first.set_halign(gtk::Align::Center);
         let app = Rc::clone(&self.app);
         self.add_first.connect_clicked(move |_| Dialog::add(&app));
-        let nothing = kit::column(4, &[self.nothing.upcast_ref(), clear.upcast_ref()]);
+        // Clearing the search can leave a type that holds nothing.
+        self.add_kind.set_halign(gtk::Align::Center);
+        self.search.bind_property("text", &clear, "visible").transform_to(|_, text: String| Some(!text.trim().is_empty())).sync_create().build();
+        self.search.bind_property("text", &self.add_kind, "visible").transform_to(|_, text: String| Some(text.trim().is_empty())).sync_create().build();
+        let nothing = kit::column(4, &[self.nothing.upcast_ref(), clear.upcast_ref(), self.add_kind.upcast_ref()]);
         nothing.set_valign(gtk::Align::Center);
         let (import, hint) = setup::import_action(&self.app, None);
         import.set_halign(gtk::Align::Center);
@@ -141,7 +155,8 @@ impl Main {
         self.scroller.set_propagate_natural_height(true);
         self.results.add_named(&kit::column(0, &[self.scroller.upcast_ref(), self.empty.upcast_ref()]), Some("list"));
         self.results.add_named(&nothing, Some("nothing"));
-        self.pages.add_named(&self.results, Some("Secrets"));
+        self.results.set_vexpand(true);
+        self.pages.add_named(&kit::column(0, &[self.kind_bar().upcast_ref(), self.results.upcast_ref()]), Some("Secrets"));
         self.pages.add_named(self.settings.widget(), Some("Settings"));
 
         self.pages.add_named(self.server.widget(), Some("Server"));
@@ -167,7 +182,9 @@ impl Main {
                 && matches!(node.kind, Kind::Secret(_))
             {
                 // An empty vault row is not expandable either.
-                Dialog::show(&main.app, &node.path, main.mode(&node.path), &main.held(&node.path));
+                let (opened, path) = (Rc::clone(&main), node.path.clone());
+                let show = move || Dialog::show(&opened.app, &path, opened.mode(&path), &opened.held(&path));
+                main.guard(&node.path, &format!("{} asks for your master password.", node.path), show);
             }
         });
         let app = Rc::clone(&self.app);
@@ -219,9 +236,14 @@ impl Main {
             let app = Rc::clone(&app);
             glib::spawn_future_local(async move { app.lock().await });
         });
-        let add = kit::class(kit::icon_button("list-add", "Add secret"), "primary header-action");
-        let app = Rc::clone(&self.app);
-        add.connect_clicked(move |_| Dialog::add(&app));
+        let menu = gio::Menu::new();
+        menu.append(Some("Secret"), Some("app.add-secret"));
+        for kind in item::KINDS {
+            menu.append(Some(item::kind_text(kind)), Some(&format!("app.add-{}", kind.name())));
+        }
+        let add = gtk::MenuButton::builder().icon_name("list-add-symbolic").menu_model(&menu).valign(gtk::Align::Center).tooltip_text("Add").build();
+        add.update_property(&[gtk::accessible::Property::Label("Add")]);
+        let add = kit::class(add, "primary header-action");
         let main = Rc::downgrade(self);
         self.fold.connect_clicked(move |_| {
             if let Some(main) = main.upgrade() {
@@ -371,15 +393,17 @@ impl Main {
             return Err(Error::version_mismatch());
         };
         let vaults: Vec<_> = vaults.into_iter().collect();
-        let Reply::Items(items) = app.send(|password| Request::Items { password }).await? else {
+        let Reply::Items { items, reprompt } = app.send(|password| Request::Items { password }).await? else {
             return Err(Error::version_mismatch());
         };
+        let has_same_items = *self.items.borrow() == items;
         self.items.replace(items);
+        self.marked.replace(reprompt);
         self.settings.load().await?;
         // Only the local vault needs a backup, the server keeps the history of the others.
         self.settings_indicator.set_visible(local_count(&secrets, &vaults) > 0 && self.settings.backup_is_stale());
         let has_same_vaults = *self.vaults.borrow() == vaults;
-        let is_same = has_same_vaults && *self.secrets.borrow() == secrets && *self.held.borrow() == held;
+        let is_same = has_same_vaults && has_same_items && *self.secrets.borrow() == secrets && *self.held.borrow() == held;
         if is_same && self.rows.borrow().is_some() {
             return Ok(());
         }
@@ -443,6 +467,70 @@ impl Main {
         item.map_or(Mode::Always, |item| item.kind.new_mode())
     }
 
+    pub fn item(&self, prefix: &str) -> Option<Item> {
+        self.items.borrow().get(prefix).cloned()
+    }
+
+    pub fn has(&self, path: &str) -> bool {
+        self.secrets.borrow().iter().any(|(name, _)| name == path)
+    }
+
+    /// Whether a prefix is an item or has secrets directly under it.
+    pub fn holds(&self, prefix: &str) -> bool {
+        self.items.borrow().contains_key(prefix) || self.secrets.borrow().iter().any(|(name, _)| vault::split_name(name).0 == prefix)
+    }
+
+    pub fn reprompt(&self, path: &str) -> bool {
+        self.marked.borrow().contains(path)
+    }
+
+    /// Runs `then`, after the master password if the secret asks for it.
+    fn guard(&self, path: &str, reason: &str, then: impl Fn() + 'static) {
+        if self.reprompt(path) {
+            self.app.confirm(reason, then);
+        } else {
+            then();
+        }
+    }
+
+    fn kind_bar(self: &Rc<Self>) -> gtk::Box {
+        let kinds = [(None, "All"), (Some(None), "Secret")];
+        let kinds = kinds.into_iter().chain(item::KINDS.map(|kind| (Some(Some(kind)), item::kind_text(kind))));
+        let mut first: Option<gtk::ToggleButton> = None;
+        for (kind, text) in kinds {
+            let button = gtk::ToggleButton::builder().label(text).hexpand(true).active(first.is_none()).build();
+            button.set_group(first.as_ref());
+            let main = Rc::downgrade(self);
+            button.connect_toggled(move |button| {
+                if button.is_active()
+                    && let Some(main) = main.upgrade()
+                {
+                    main.kind.set(kind);
+                    main.fill(false);
+                }
+            });
+            self.kinds.append(&button);
+            first.get_or_insert(button);
+        }
+        self.kinds.set_homogeneous(true);
+        self.kinds.clone()
+    }
+
+    fn chosen(&self) -> (Vec<(String, Mode)>, Vec<String>) {
+        let items = self.items.borrow();
+        let kind = self.kind.get();
+        let is_chosen = |prefix: &str| kind.is_none_or(|kind| items.get(prefix).map(|item| item.kind) == kind);
+        let secrets = self.secrets.borrow().iter().filter(|(name, _)| is_chosen(vault::split_name(name).0)).cloned().collect();
+        let prefixes = items.keys().filter(|prefix| is_chosen(prefix)).cloned().collect();
+        (secrets, prefixes)
+    }
+
+    fn tree(&self) -> Vec<Rc<Node>> {
+        let (secrets, items) = self.chosen();
+        let items: Vec<_> = items.iter().map(String::as_str).collect();
+        tree::vaults(&secrets, &items, &self.vaults.borrow())
+    }
+
     pub fn mode(&self, path: &str) -> Mode {
         let secrets = self.secrets.borrow();
         let found = secrets.iter().find(|(name, _)| name == path);
@@ -454,15 +542,25 @@ impl Main {
         let wanted = wanted.trim();
         let nodes = if wanted.is_empty() {
             self.list.remove_css_class("flat");
-            tree::vaults(&self.secrets.borrow(), &self.vaults.borrow())
+            self.tree()
         } else {
             self.list.add_css_class("flat");
-            tree::find(&self.secrets.borrow(), wanted)
+            tree::find(&self.chosen().0, wanted)
         };
-        let page = if !nodes.is_empty() || wanted.is_empty() { "list" } else { "nothing" };
+        let kind = self.kind.get();
+        let holds_nothing = self.secrets.borrow().is_empty() && self.items.borrow().is_empty();
+        self.kinds.set_visible(!holds_nothing);
+        // A hidden filter must not stay on. Choosing All fills the list again.
+        if holds_nothing
+            && kind.is_some()
+            && let Some(all) = self.kinds.first_child().and_downcast::<gtk::ToggleButton>()
+        {
+            return all.set_active(true);
+        }
+        let page = if !nodes.is_empty() || wanted.is_empty() && kind.is_none() { "list" } else { "nothing" };
         // A vault that waits for its password may hold secrets.
         let is_closed = self.vaults.borrow().iter().any(|(_, state)| *state == SyncState::NewPassword);
-        let is_empty = wanted.is_empty() && self.secrets.borrow().is_empty() && !is_closed;
+        let is_empty = wanted.is_empty() && holds_nothing && !is_closed;
         let has_vaults = !self.vaults.borrow().is_empty();
         self.no_secrets.set_label(if has_vaults { "No secrets yet" } else { "The vault holds no secrets" });
         self.add_first.set_visible(has_vaults);
@@ -471,7 +569,10 @@ impl Main {
         self.scroller.set_visible(!nodes.is_empty());
         self.scroller.set_vexpand(!is_empty);
         self.results.set_visible_child_name(page);
-        self.nothing.set_label(&format!("No secret matches “{wanted}”"));
+        let noun = kind.map_or("secret", |kind| kind.map_or("secret", item::noun));
+        self.nothing.set_label(&if wanted.is_empty() { format!("No {noun}s yet") } else { format!("No {noun} matches “{wanted}”") });
+        self.add_kind.set_label(&format!("Add {}", kind.flatten().map_or_else(|| "a secret".to_owned(), item::a_noun)));
+        self.add_kind.set_action_name(Some(&format!("app.add-{}", kind.flatten().map_or("secret", ItemType::name))));
 
         let place = self.scroller.vadjustment();
         let top = place.value();
@@ -516,7 +617,7 @@ impl Main {
         let is_open = self.app.closed.borrow().is_empty();
         self.app.closed.borrow_mut().clear();
         if is_open {
-            let mut open = tree::vaults(&self.secrets.borrow(), &self.vaults.borrow());
+            let mut open = self.tree();
             while let Some(node) = open.pop() {
                 if let Some(nodes) = node.children() {
                     self.app.closed.borrow_mut().insert(node.path.clone());
@@ -591,8 +692,25 @@ impl Main {
             }
             Kind::Prefix { count, .. } => {
                 expander.set_child(Some(&kit::row(9, &[heading(&node.name).upcast_ref(), kit::label(&count.to_string(), "n").upcast_ref()])));
-                if !self.vaults.borrow().is_empty() {
-                    expander.set_hexpand(true);
+                expander.set_hexpand(true);
+                let prefix = node.path.trim_end_matches('/');
+                if let Some(item) = self.item(prefix) {
+                    let kind = kit::label(item::kind_text(item.kind), "mode");
+                    // A shortened name ends right before it, next to the count.
+                    kind.set_margin_start(8);
+                    line.append(&kind);
+                    let button = kit::button("Open", "link");
+                    kit::set_name(&button, &format!("Open the {} {prefix}", item::noun(item.kind)));
+                    button.set_focus_on_click(false);
+                    let (main, prefix) = (Rc::downgrade(self), prefix.to_owned());
+                    button.connect_clicked(move |_| {
+                        if let Some(main) = main.upgrade() {
+                            main.open_item(&prefix);
+                        }
+                    });
+                    line.append(&button);
+                }
+                if !self.vaults.borrow().is_empty() && *count > 0 {
                     let button = kit::button("Move to…", "link");
                     kit::set_name(&button, &format!("Move every secret of {} to another vault", node.path));
                     button.set_focus_on_click(false);
@@ -670,13 +788,27 @@ impl Main {
         line.append(&settings);
     }
 
+    fn open_item(self: &Rc<Self>, prefix: &str) {
+        let marked = self.marked.borrow().iter().any(|name| vault::split_name(name).0 == prefix);
+        if marked {
+            let (app, opened) = (Rc::clone(&self.app), prefix.to_owned());
+            self.app.confirm(&format!("{prefix} asks for your master password."), move || item::show(&app, &opened));
+        } else {
+            item::show(&self.app, prefix);
+        }
+    }
+
     fn copy(&self, path: String) {
         let app = Rc::clone(&self.app);
-        glib::spawn_future_local(async move {
-            match value(&app, &path).await {
-                Ok(value) => app.copy(&value),
-                Err(error) => app.toast(&kit::sentence(&error.message)),
-            }
+        let reason = format!("Copying {path} asks for your master password.");
+        self.guard(&path.clone(), &reason, move || {
+            let (app, path) = (Rc::clone(&app), path.clone());
+            glib::spawn_future_local(async move {
+                match value(&app, &path).await {
+                    Ok(value) => app.copy(&value),
+                    Err(error) => app.toast(&kit::sentence(&error.message)),
+                }
+            });
         });
     }
 }

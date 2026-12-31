@@ -5,7 +5,10 @@ use std::rc::Rc;
 use adw::prelude::*;
 use gtk::glib;
 
-use crate::{app::App, connect, daemon, kit, secret::Edit, settings, setup};
+use crate::{
+    app::{App, Edit},
+    connect, daemon, kit, settings, setup,
+};
 
 const LOGO: i32 = 64;
 

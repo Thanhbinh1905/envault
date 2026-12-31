@@ -1182,10 +1182,14 @@ fn apply_edit(content: &mut Content, request: &Request) -> Result<Reply> {
     match request {
         Request::SaveItem { prefix, change, .. } => content.save_item(prefix, change),
         Request::RemoveItem { prefix, .. } => content.remove_item(prefix),
-        Request::Set { name, value, .. } => save(content, name, Some(value), None),
+        Request::Set { name, value, .. } => save(content, name, Some(value), (None, None)),
         Request::Save {
-            name, value, mode, ..
-        } => save(content, name, value.as_ref(), *mode),
+            name,
+            value,
+            mode,
+            reprompt,
+            ..
+        } => save(content, name, value.as_ref(), (*mode, *reprompt)),
         Request::Remove { name, .. } => {
             content
                 .secrets
@@ -1243,12 +1247,12 @@ fn save(
     content: &mut Content,
     name: &str,
     value: Option<&Secret>,
-    mode: Option<Mode>,
+    (mode, reprompt): (Option<Mode>, Option<bool>),
 ) -> Result<Reply> {
     check_name(name)?;
     if let Some(value) = value {
         check_value(value)?;
-    } else if mode.is_none() {
+    } else if mode.is_none() && reprompt.is_none() {
         return Err(Error::needs_fix("a save needs a value or a mode"));
     }
     if let Some(entry) = content.secrets.get_mut(name) {
@@ -1258,11 +1262,13 @@ fn save(
         if let Some(mode) = mode {
             entry.mode = mode;
         }
+        entry.reprompt = reprompt.unwrap_or(entry.reprompt);
         return Ok(Reply::Replaced);
     }
     let value = value.ok_or_else(|| Error::not_found(name))?.clone();
     let mut entry = content.new_entry(name, value);
     entry.mode = mode.unwrap_or(entry.mode);
+    entry.reprompt = reprompt.unwrap_or(entry.reprompt);
     content.secrets.insert(name.to_owned(), entry);
     Ok(Reply::Done)
 }

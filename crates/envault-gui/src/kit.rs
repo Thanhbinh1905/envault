@@ -1,12 +1,14 @@
 //! Small widgets with the look of envault.
 
+use std::cell::Cell;
+
 use adw::prelude::*;
 use envault::{
     error,
     error::Error,
     files,
     ipc::{Secret, SyncState},
-    vault::Mode,
+    vault::{self, Mode},
 };
 use gtk::{gdk, glib, pango};
 
@@ -233,6 +235,41 @@ pub fn retry(entry: &gtk::PasswordEntry) {
 
 pub fn text(entry: &impl IsA<gtk::Editable>) -> Secret {
     Secret::new(entry.text().into())
+}
+
+/// Fills the field with a new random value, which stays masked.
+pub fn generate_button(entry: &impl IsA<gtk::Editable>, what: &str) -> gtk::Button {
+    let button = button("Generate", "ghost");
+    set_name(&button, &format!("Generate the {}: 32 letters and digits", what.to_lowercase()));
+    let entry = entry.clone().upcast::<gtk::Editable>();
+    entry.bind_property("sensitive", &button, "sensitive").sync_create().build();
+    button.connect_clicked(move |_| {
+        if let Ok(value) = vault::generate() {
+            entry.set_text(&value);
+        }
+    });
+    button
+}
+
+pub fn check() -> gtk::CheckButton {
+    let label = wrapped("Ask for the master password before showing or copying", "");
+    let check = gtk::CheckButton::builder().child(&label).build();
+    check.update_relation(&[gtk::accessible::Relation::LabelledBy(&[label.upcast_ref()])]);
+    check
+}
+
+/// A name that starts with a vault's goes there, so "Store in" says so. It returns to the
+/// User's choice when the name no longer does.
+pub fn follow_vault(name: &str, store: &gtk::DropDown, vaults: &[String], before: &Cell<Option<u32>>) {
+    let first = name.trim().split_once('/').map(|(first, _)| first);
+    let at = vaults.iter().position(|vault| Some(vault.as_str()) == first);
+    if let Some(at) = at {
+        before.set(before.get().or(Some(store.selected())));
+        store.set_selected(at as u32 + 1);
+    } else if let Some(before) = before.take() {
+        store.set_selected(before);
+    }
+    store.set_sensitive(at.is_none());
 }
 
 pub fn problem() -> gtk::Label {

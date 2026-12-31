@@ -578,7 +578,7 @@ fn item(prefix: Option<String>, change: ItemChange, remove: bool) -> Result<()> 
     let reply = prompt.request(|answers| Request::Items {
         password: answers.password.clone(),
     })?;
-    let Reply::Items(mut items) = reply else {
+    let Reply::Items { mut items, .. } = reply else {
         return Err(Error::version_mismatch());
     };
     if let Some(prefix) = &prefix {

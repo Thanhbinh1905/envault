@@ -15,19 +15,39 @@ use adw::prelude::*;
 use envault::{
     error::{Error, Result},
     ipc::{Need, Reply, Request, Secret, State, SyncState},
-    mapping::Mapping,
-    vault::{Mode, now},
+    vault::{ItemType, Mode, now},
 };
 use gtk::{gdk, gio, glib};
 
 use crate::{
-    ID, daemon, kit,
-    secret::{Dialog, Edit},
-    sign_in, tray,
+    ID, daemon, item, kit,
+    secret::{self, Dialog},
+    setup, sign_in, tray,
     window::Main,
 };
 
 const TICK: Duration = Duration::from_secs(2);
+const CLEAR_SECONDS: u32 = 30;
+const VALUE_CLASS: &str = "secret-value";
+
+/// What the User typed in an open form and did not save.
+pub enum Edit {
+    Secret(secret::Edit),
+    Item(item::Draft),
+}
+
+impl Edit {
+    pub fn title(&self) -> String {
+        match self {
+            Self::Secret(edit) => edit.title().to_owned(),
+            Self::Item(draft) => draft.title(),
+        }
+    }
+}
+
+pub trait Editor {
+    fn unsaved(&self) -> Option<Edit>;
+}
 
 #[derive(Clone)]
 pub struct RestoreNotice {
@@ -44,7 +64,7 @@ pub struct App {
     clipboard_value: RefCell<Option<Secret>>,
     main: RefCell<Option<Rc<Main>>>,
     close_after_settings: Cell<bool>,
-    pub dialog: RefCell<Option<Rc<Dialog>>>,
+    pub dialog: RefCell<Option<Rc<dyn Editor>>>,
     /// The unsaved edit that was open at the sign-out.
     kept: RefCell<Option<Edit>>,
     /// Says on the sign-in screen why the User must sign in again.
@@ -87,6 +107,7 @@ impl App {
         app.add_actions(application);
         app.watch_use();
         app.watch_screen_lock(application);
+        app.watch_selection();
 
         let this = Rc::clone(&app);
         app.window.connect_close_request(move |window| {
@@ -133,6 +154,10 @@ impl App {
             glib::spawn_future_local(async move { app.lock().await });
         });
         add("quit", Self::quit);
+        add("add-secret", Dialog::add);
+        add("add-login", |app| item::add(app, ItemType::Login));
+        add("add-ssh-key", |app| item::add(app, ItemType::SshKey));
+        add("add-note", |app| item::add(app, ItemType::Note));
     }
 
     fn saving_settings(&self) -> bool {
@@ -153,7 +178,7 @@ impl App {
         let Some(application) = self.window.application() else {
             return;
         };
-        let open = self.dialog.borrow().as_ref().and_then(|dialog| dialog.edit());
+        let open = self.dialog.borrow().as_ref().and_then(|dialog| dialog.unsaved());
         let kept = self.kept.borrow();
         let Some(edit) = open.as_ref().or(kept.as_ref()) else {
             return self.quit_app(&application);
@@ -299,8 +324,10 @@ impl App {
         self.main.replace(Some(Rc::clone(&main)));
         main.load_checked();
         self.focus();
-        if let Some(edit) = self.kept.take() {
-            Dialog::resume(self, edit);
+        match self.kept.take() {
+            Some(Edit::Secret(edit)) => Dialog::resume(self, edit),
+            Some(Edit::Item(draft)) => item::resume(self, draft),
+            None => {}
         }
         Ok(())
     }
@@ -337,7 +364,7 @@ impl App {
         self.main.take();
         self.close_after_settings.set(false);
         if let Some(dialog) = self.dialog.take() {
-            self.kept.replace(dialog.edit());
+            self.kept.replace(dialog.unsaved());
         }
         // Alerts and the password dialog hold nothing to keep.
         while let Some(dialog) = self.window.visible_dialog() {
@@ -448,10 +475,58 @@ impl App {
         self.main.borrow().as_ref().map_or_else(Vec::new, |main| main.vaults())
     }
 
-    /// The ask mode and the approvals of a secret, as the list shows them.
-    pub fn stored(&self, name: &str) -> (Mode, Vec<Mapping>) {
-        let main = self.main.borrow();
-        main.as_ref().map_or((Mode::Always, Vec::new()), |main| (main.mode(name), main.held(name)))
+    pub fn main(&self) -> Option<Rc<Main>> {
+        self.main.borrow().clone()
+    }
+
+    pub fn closed_editor(&self, editor: *const u8) {
+        let is_open = self.dialog.borrow().as_ref().is_some_and(|open| std::ptr::eq(Rc::as_ptr(open).cast(), editor));
+        if is_open {
+            self.dialog.take();
+        }
+    }
+
+    /// Runs `then` once the User has typed the master password again.
+    pub fn confirm(self: &Rc<Self>, reason: &str, then: impl Fn() + 'static) {
+        let dialog = adw::Dialog::builder().title("Master password").build();
+        let password = kit::password();
+        let field = kit::field(&kit::label("Master password", "fl"), &password);
+        let problem = kit::problem();
+        let cancel = kit::button("Cancel", "ghost");
+        setup::close_on_click(&cancel, &dialog);
+        let next = kit::button("Continue", "primary");
+        let actions = kit::row(8, &[kit::spacer().upcast_ref(), cancel.upcast_ref(), next.upcast_ref()]);
+        let reason = kit::wrapped(reason, "");
+        let form = kit::column(16, &[reason.upcast_ref(), field.upcast_ref(), problem.upcast_ref(), actions.upcast_ref()]);
+        let busy = setup::busy_form(&dialog, &form);
+        dialog.set_default_widget(Some(&next));
+        let then = Rc::new(then);
+        let (sheet, input) = (dialog.downgrade(), password.clone());
+        next.connect_clicked(move |_| {
+            if input.text().is_empty() {
+                return;
+            }
+            let (sheet, input, then) = (sheet.clone(), input.clone(), Rc::clone(&then));
+            let (busy, problem) = (busy.clone(), problem.clone());
+            glib::spawn_future_local(async move {
+                let request = Request::Unlock { password: Some(kit::text(&input)) };
+                let result = busy.run("Checking…", daemon::send(request)).await;
+                let Some(sheet) = sheet.upgrade() else { return };
+                match result {
+                    Ok(Reply::Done | Reply::Unchanged) => {
+                        sheet.force_close();
+                        then();
+                    }
+                    Ok(_) => kit::show_problem(&problem, "envault couldn’t check the password."),
+                    Err(error) => {
+                        kit::show_problem(&problem, &kit::password_problem(&error));
+                        kit::retry(&input);
+                    }
+                }
+            });
+        });
+        dialog.present(Some(&self.window));
+        password.grab_focus();
     }
 
     /// The mode that a new secret of this name starts with.
@@ -475,7 +550,7 @@ impl App {
         self.clipboard_generation.set(generation);
         self.clipboard_value.replace(Some(copied.clone()));
         let this = Rc::downgrade(self);
-        glib::timeout_add_seconds_local_once(30, move || {
+        glib::timeout_add_seconds_local_once(CLEAR_SECONDS, move || {
             let this = this.clone();
             let clipboard = clipboard.clone();
             let copied = copied.clone();
@@ -492,6 +567,67 @@ impl App {
             });
         });
         self.toast("Copied. Clears after 30 seconds.");
+    }
+
+    /// Sends Ctrl+C and Ctrl+X in the box of a value through `copy`, so what they take clears too.
+    pub fn guard_value(self: &Rc<Self>, input: &impl IsA<gtk::Widget>) {
+        let input = input.upcast_ref::<gtk::Widget>();
+        if let Some(view) = input.downcast_ref::<gtk::TextView>() {
+            view.add_css_class(VALUE_CLASS);
+            for (signal, is_cut) in [("copy-clipboard", false), ("cut-clipboard", true)] {
+                let app = Rc::downgrade(self);
+                view.connect_local(signal, false, move |values| {
+                    let view: gtk::TextView = values[0].get().ok()?;
+                    let buffer = view.buffer();
+                    let (start, end) = buffer.selection_bounds()?;
+                    view.stop_signal_emission_by_name(signal);
+                    app.upgrade()?.copy(&Secret::new(buffer.text(&start, &end, false).into()));
+                    if is_cut {
+                        buffer.delete_selection(true, view.is_editable());
+                    }
+                    None
+                });
+            }
+        } else if let Some(text) = input.clone().dynamic_cast::<gtk::Editable>().ok().and_then(|entry| entry.delegate()).and_downcast::<gtk::Text>() {
+            text.add_css_class(VALUE_CLASS);
+            for (signal, is_cut) in [("copy-clipboard", false), ("cut-clipboard", true)] {
+                let app = Rc::downgrade(self);
+                text.connect_local(signal, false, move |values| {
+                    let text: gtk::Text = values[0].get().ok()?;
+                    let (start, end) = text.selection_bounds()?;
+                    // A masked box refuses to copy by itself.
+                    if !text.property::<bool>("visibility") {
+                        return None;
+                    }
+                    text.stop_signal_emission_by_name(signal);
+                    app.upgrade()?.copy(&Secret::new(text.chars(start, end).into()));
+                    if is_cut {
+                        text.delete_text(start, end);
+                    }
+                    None
+                });
+            }
+        }
+    }
+
+    /// A selection in the box of a value can be pasted with the middle button, so it leaves the
+    /// primary selection as a copy leaves the clipboard. Taking it away at once would also undo the
+    /// selection.
+    fn watch_selection(self: &Rc<Self>) {
+        let window = self.window.downgrade();
+        let generation = Rc::new(Cell::new(0_u64));
+        self.window.primary_clipboard().connect_changed(move |primary| {
+            generation.set(generation.get().wrapping_add(1));
+            let is_value = window.upgrade().and_then(|window| gtk::prelude::RootExt::focus(&window)).is_some_and(|focus| focus.has_css_class(VALUE_CLASS));
+            if is_value && primary.is_local() && primary.content().is_some() {
+                let (primary, generation, selected) = (primary.clone(), Rc::clone(&generation), generation.get());
+                glib::timeout_add_seconds_local_once(CLEAR_SECONDS, move || {
+                    if generation.get() == selected && primary.is_local() {
+                        let _ = primary.set_content(None::<&gdk::ContentProvider>);
+                    }
+                });
+            }
+        });
     }
 
     pub fn copy_name(&self, name: &str) {

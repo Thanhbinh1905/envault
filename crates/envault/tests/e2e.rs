@@ -610,6 +610,7 @@ fn mode_only_save_keeps_the_value_changed_since_dialog_load() {
             name: "shop/KEY".to_owned(),
             value: None,
             mode: Some(Mode::Never),
+            reprompt: None,
             password: Some(Secret::new("copper-river-maple".to_owned())),
             new_password: None,
         };
