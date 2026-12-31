@@ -2,6 +2,7 @@
 //! vault.
 
 mod app;
+mod bitwarden;
 mod connect;
 mod daemon;
 mod item;

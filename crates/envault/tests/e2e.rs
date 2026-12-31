@@ -1104,3 +1104,29 @@ fn a_login_item_keeps_its_generated_password_from_commands_and_lists() {
     let run = lab.piped("run -s shop/* -- true");
     assert!(String::from_utf8_lossy(&run.stderr).contains("matches no secret"));
 }
+
+#[test]
+fn a_bitwarden_export_is_imported_once_and_lists_what_it_skips() {
+    let lab = Lab::new("bitwarden");
+    let export = r#"{"encrypted":false,"folders":[{"id":"f","name":"Work"}],"items":[
+        {"type":1,"name":"Example Shop","folderId":"f",
+         "login":{"username":"ana@example.com","password":"made-up-password"}},
+        {"type":3,"name":"Example card"}]}"#;
+    fs::write(lab.home.join("export.json"), export).unwrap();
+    let import = "import --from bitwarden < export.json";
+    let password = "copper-river-maple";
+
+    let first = lab.succeeds(import, &[password, password]);
+    assert!(first.contains("Imported 1 item (2 secrets)"), "{first}");
+    assert!(first.contains("Example card: envault does not keep cards"));
+    assert!(!first.contains("made-up-password"), "{first}");
+    let again = lab.succeeds(import, &[password]);
+    assert!(again.contains("Already there: 1 item."), "{again}");
+
+    let (_, names) = lab.typed("list --all", &[password]);
+    assert!(
+        names.contains("work/example-shop/PASSWORD  blocked"),
+        "{names}"
+    );
+    assert!(!names.contains("example-shop-2"), "{names}");
+}

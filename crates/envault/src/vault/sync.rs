@@ -1,5 +1,5 @@
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     path::PathBuf,
     sync::{Arc, Mutex, PoisonError, Weak},
     thread,
@@ -7,8 +7,8 @@ use std::{
 };
 
 use super::{
-    Content, Entry, FORMAT, Item, Mode, Open, Outcome, Settings, Vault, check_name, check_password,
-    check_prefix, check_value, full_name, split_name,
+    Content, Entry, FORMAT, Item, Mode, Open, Outcome, Settings, Vault, bitwarden, check_name,
+    check_password, check_prefix, check_value, full_name, split_name,
 };
 use crate::{
     daemon::Shared,
@@ -139,6 +139,11 @@ impl Sync {
             Request::Move { what, to, password } => {
                 self.move_secrets(shared, &what, to.as_deref(), password)
             }
+            Request::ImportBitwarden {
+                export,
+                to,
+                password,
+            } => self.import_bitwarden(shared, &export, to.as_deref(), password),
             Request::Refresh {
                 name,
                 password,
@@ -554,6 +559,41 @@ impl Sync {
             }
         }
         Err(Error::still_waiting("the server vault kept changing. Check it and try again.").into())
+    }
+
+    fn import_bitwarden(
+        &self,
+        shared: &Shared,
+        export: &str,
+        to: Option<&str>,
+        password: Option<Secret>,
+    ) -> Outcome {
+        let export = bitwarden::parse(export)?;
+        let (session, base, taken) = {
+            let mut broker = shared.broker();
+            let vault = &mut broker.vault;
+            let mut taken = vault.reserved.clone();
+            let open = vault.authorized(password, Need::Password)?;
+            taken.extend(open.content.server_passwords.keys().cloned());
+            let base = match to {
+                Some(to) if !open.content.server_passwords.contains_key(to) => {
+                    return Err(Error::needs_fix(format!("no server vault is named {to}")).into());
+                }
+                Some(to) => open.servers.get(to).and_then(|view| view.content.clone()),
+                None => None,
+            };
+            (vault.session, base, taken)
+        };
+        if let Some(to) = to {
+            return self.commit(shared, to, session, base, &[], |content| {
+                Ok(content.add_export(&export, &BTreeSet::new()))
+            });
+        }
+        let mut broker = shared.broker();
+        let mut content = broker.vault.live(session)?.content.clone();
+        let reply = content.add_export(&export, &taken);
+        broker.vault.change(|local| *local = content)?;
+        Ok(reply)
     }
 
     fn unfinished(&self) -> Outcome {

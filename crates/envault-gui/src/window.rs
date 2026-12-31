@@ -17,7 +17,7 @@ use gtk::{gio, glib, pango};
 
 use crate::{
     app::App,
-    connect, item, kit, moving,
+    bitwarden, connect, item, kit, moving,
     secret::Dialog,
     server,
     settings::Page as SettingsPage,
@@ -147,7 +147,11 @@ impl Main {
         let (import, hint) = setup::import_action(&self.app, None);
         import.set_halign(gtk::Align::Center);
         hint.set_justify(gtk::Justification::Center);
-        for part in [self.no_secrets.upcast_ref::<gtk::Widget>(), self.add_first.upcast_ref(), import.upcast_ref(), hint.upcast_ref()] {
+        let from_bitwarden = bitwarden::button(&self.app, None);
+        from_bitwarden.set_halign(gtk::Align::Center);
+        for part in
+            [self.no_secrets.upcast_ref::<gtk::Widget>(), self.add_first.upcast_ref(), import.upcast_ref(), hint.upcast_ref(), from_bitwarden.upcast_ref()]
+        {
             self.empty.append(part);
         }
         self.empty.set_halign(gtk::Align::Center);
