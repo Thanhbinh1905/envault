@@ -225,6 +225,14 @@ impl Window {
             list.select_row(list.row_at_index(0).as_ref());
         }
         self.follow_pick(&screen);
+        // A picked login that asks for the password takes it at once.
+        let password = screen.password.clone();
+        let field = screen.field.clone();
+        list.connect_row_activated(move |_, _| {
+            if field.get_visible() {
+                password.grab_focus();
+            }
+        });
         let title = format!("Fill a login on {host}?");
         self.present_screen(&title, screen, problem);
     }
@@ -286,8 +294,8 @@ impl Window {
         kit::show_problem(&screen.problem, problem);
         let body: Vec<_> = body.iter().collect();
         let focus: gtk::Widget = match &screen.list {
-            Some(list) => list.selected_row().or_else(|| list.row_at_index(0)).map_or(deny.clone().upcast(), Cast::upcast),
-            None => screen.password.clone().upcast(),
+            Some(list) if !screen.field.get_visible() => list.selected_row().or_else(|| list.row_at_index(0)).map_or(deny.clone().upcast(), Cast::upcast),
+            _ => screen.password.clone().upcast(),
         };
         self.screen.replace(Some(Rc::clone(&screen)));
         self.present(title, &body, &[&deny, &screen.allow], &focus);
