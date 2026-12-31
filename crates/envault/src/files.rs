@@ -157,8 +157,12 @@ pub fn create_new(path: &Path, bytes: &[u8]) -> io::Result<()> {
     written
 }
 
-/// On an error the file at `path` still has its old content.
+/// Writes through a symlink. On an error the file at `path` still has its old content.
 pub fn replace(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let path = &match fs::canonicalize(path) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => path.to_path_buf(),
+        target => target?,
+    };
     let temporary = sibling(path, ".tmp");
     remove_if_present(&temporary)?;
     create_new(&temporary, bytes)?;
@@ -207,7 +211,11 @@ pub fn keep_dated_copy(path: &Path, reason: &str) -> io::Result<PathBuf> {
             format!("-{suffix}")
         };
         let copy = path.with_file_name(format!("{name}.{reason}-{date}{ending}.age"));
-        match fs::hard_link(&source, &copy) {
+        let kept = fs::hard_link(&source, &copy).or_else(|error| match error.kind() {
+            io::ErrorKind::CrossesDevices => create_new(&copy, &read(&source)?),
+            _ => Err(error),
+        });
+        match kept {
             Ok(()) => return Ok(copy),
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
                 suffix = suffix.checked_add(1).ok_or(error)?;

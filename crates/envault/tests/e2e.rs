@@ -58,9 +58,16 @@ impl Lab {
         if copy.exists() { copy } else { ENVAULT.into() }
     }
 
+    /// Outside `TMPDIR`, which can be too long for a Unix socket path.
+    fn socket(home: &Path) -> PathBuf {
+        Path::new("/tmp")
+            .join(home.file_name().unwrap())
+            .with_extension("sock")
+    }
+
     /// systemd-socket-activate becomes the daemon at the first connection.
     fn listen(home: &Path) -> Child {
-        let socket = home.join(".local/share/envault/envault.sock");
+        let socket = Self::socket(home);
         let _ = fs::remove_file(&socket);
         let child = Command::new("systemd-socket-activate")
             .arg("-E")
@@ -96,10 +103,7 @@ impl Lab {
         let mut command = Command::new(program);
         command
             .env("HOME", &self.home)
-            .env(
-                "ENVAULT_SOCKET",
-                self.home.join(".local/share/envault/envault.sock"),
-            )
+            .env("ENVAULT_SOCKET", Self::socket(&self.home))
             .current_dir(&self.home);
         command
     }
@@ -197,6 +201,7 @@ impl Drop for Lab {
     fn drop(&mut self) {
         let _ = self.daemon.kill();
         let _ = self.daemon.wait();
+        let _ = fs::remove_file(Self::socket(&self.home));
         let _ = fs::remove_dir_all(&self.home);
     }
 }
@@ -601,8 +606,7 @@ fn mode_only_save_keeps_the_value_changed_since_dialog_load() {
     lab.succeeds("set shop/KEY", &["new-value", "copper-river-maple"]);
 
     let save_mode = || {
-        let mut stream =
-            UnixStream::connect(lab.home.join(".local/share/envault/envault.sock")).unwrap();
+        let mut stream = UnixStream::connect(Lab::socket(&lab.home)).unwrap();
         stream
             .set_read_timeout(Some(Duration::from_secs(120)))
             .unwrap();
@@ -1154,7 +1158,7 @@ fn a_login_is_filled_only_for_the_exact_https_host_of_its_websites() {
     lab.succeeds("set acme/other/USERNAME --stdin < value", &[]);
 
     let ask = |request: Request| {
-        let socket = lab.home.join(".local/share/envault/envault.sock");
+        let socket = Lab::socket(&lab.home);
         let mut stream = UnixStream::connect(socket).unwrap();
         ipc::send(&mut stream, &request, &[]).unwrap();
         ipc::receive::<Reply>(&mut stream).unwrap().0
