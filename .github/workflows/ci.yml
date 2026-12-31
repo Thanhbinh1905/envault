@@ -19,8 +19,8 @@ jobs:
         shell: bash
         run: |
           lines=$(find crates/envault/src -name '*.rs' -exec cat {} + | grep -c '[^[:space:]]')
-          echo "$lines production lines, ceiling 8006"
-          test "$lines" -le 8006
+          echo "$lines production lines, ceiling 8015"
+          test "$lines" -le 8015
   server:
     runs-on: ubuntu-latest
     permissions:

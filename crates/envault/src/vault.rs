@@ -352,7 +352,7 @@ impl Open {
                     prefix: prefix.clone(),
                     title: item.title.clone(),
                     username: username
-                        .map(|entry| entry.value.clone())
+                        .map(|entry| masked(&entry.value))
                         .unwrap_or_default(),
                     reprompt: [username, password]
                         .into_iter()
@@ -1267,6 +1267,15 @@ impl Approvals {
             .retain(|next| now().saturating_sub(next.since) < REQUEST_LIFE);
         &mut self.next_runs
     }
+}
+
+/// The first character and the domain, such as `a***@example.com`.
+fn masked(username: &str) -> Secret {
+    let at = username.rfind('@').unwrap_or(username.len());
+    let (name, domain) = username.split_at(at);
+    let first: String = name.chars().take(1).collect();
+    let stars = if username.is_empty() { "" } else { "***" };
+    Secret::new(format!("{first}{stars}{domain}"))
 }
 
 /// The host of an `https` address, with its port unless that is 443. A website of an item

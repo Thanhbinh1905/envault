@@ -278,6 +278,7 @@ pub enum Reply {
 pub struct Login {
     pub prefix: String,
     pub title: String,
+    /// Masked: the full one leaves the daemon only with `Fill`.
     pub username: Secret,
     /// The app asks for the master password before it fills this login.
     pub reprompt: bool,
