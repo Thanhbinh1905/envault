@@ -74,6 +74,11 @@ install_gui() {
   if [ -n "$had_gui" ] && ! cmp -s "$temp/envault-gui" "$gui"; then restart_gui=yes; fi
   place "$temp/envault-gui" "$gui"
   place "$temp/$id.png" "$data/icons/hicolor/256x256/apps/$id.png"
+  sed "s|/usr/bin/envault-gui|$gui|" "$temp/$id.json" >"$temp/host"
+  place "$temp/host" "$HOME/.config/google-chrome/NativeMessagingHosts/$id.json"
+  place "$temp/host" "$HOME/.config/chromium/NativeMessagingHosts/$id.json"
+  mkdir -p "$data/envault-extension"
+  cp "$temp/extension/"* "$data/envault-extension/"
   # A running desktop reads new icons only when the theme folder itself changes.
   touch "$data/icons/hicolor"
   sed "s|^Exec=envault-gui|Exec=\"$gui\"|" "$temp/$id.desktop" >"$temp/open"
@@ -87,6 +92,12 @@ install_gui() {
   if [ -n "$restart_gui" ]; then
     echo 'If the app is running, choose Quit from the envault tray menu, then reopen envault to finish the update.'
   fi
+}
+
+remove_extension() {
+  rm -f "$HOME/.config/google-chrome/NativeMessagingHosts/$id.json" \
+    "$HOME/.config/chromium/NativeMessagingHosts/$id.json"
+  rm -rf "$HOME/.local/share/envault-extension"
 }
 
 install_skill() {
@@ -107,6 +118,7 @@ remove_install() {
     "$HOME/.config/autostart/$id.desktop" \
     "$HOME/.claude/skills/envault/SKILL.md" \
     "$HOME/.agents/skills/envault/SKILL.md"
+  remove_extension
   systemctl --user daemon-reload >/dev/null 2>&1 || true
   echo 'Removed the script install. The vault was kept.'
 }
@@ -181,6 +193,7 @@ main() {
     rm -f "$gui" "$HOME/.local/share/applications/$id.desktop" \
       "$HOME/.local/share/icons/hicolor/256x256/apps/$id.png" \
       "$HOME/.config/autostart/$id.desktop"
+    remove_extension
   else
     install_gui
   fi

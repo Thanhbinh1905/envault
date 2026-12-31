@@ -27,7 +27,7 @@ use crate::{
     mapping::Mapping,
     polkit,
     popup::{self, Popup},
-    vault::{Approval, Vault, sync::Sync},
+    vault::{self, Approval, Vault, sync::Sync},
 };
 
 const LISTEN_FD: i32 = 3;
@@ -117,7 +117,10 @@ fn serve(mut stream: UnixStream, shared: &Arc<Shared>) -> io::Result<()> {
             (reply, Vec::new())
         }
         Ok((request, attachment)) => {
-            let answer = shared.sync.handle(shared, request, &attachment);
+            let answer = match allow_fill(shared, &request) {
+                Ok(()) => shared.sync.handle(shared, request, &attachment),
+                Err(reply) => (reply, Vec::new()),
+            };
             shared.used.notify_one();
             answer
         }
@@ -251,6 +254,24 @@ fn allow(shared: &Shared, id: u64, shown: &[Mapping], wanted: &dyn Fn() -> bool)
     };
     shared.used.notify_one();
     answer.unwrap_or_else(|reply| reply)
+}
+
+/// In the `password` setting polkit must accept the User before a login is filled.
+fn allow_fill(shared: &Shared, request: &Request) -> std::result::Result<(), Reply> {
+    let Request::Fill { prefix, url } = request else {
+        return Ok(());
+    };
+    if shared.broker().vault.approval()? != Approval::Password {
+        return Ok(());
+    }
+    let host = ipc::printable(&vault::page(url)?);
+    let text = format!("Fill the login {} on {host}?", ipc::printable(prefix));
+    let started = Instant::now();
+    match polkit::authenticate(&text, &|| started.elapsed() < APPROVE_TIME) {
+        Ok(()) => Ok(()),
+        Err(polkit::Failure::Unavailable(error)) => Err(error.into()),
+        Err(_) => Err(Error::denied("denied, because the password was not accepted").into()),
+    }
 }
 
 /// Returns the secrets that the dialog of polkit showed.

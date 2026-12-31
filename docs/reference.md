@@ -164,6 +164,19 @@ Closing the window leaves the tray icon, which can open the app, lock the vault 
 
 `envault config popup app` replaces the `zenity` and `pinentry` dialogs with one popup of the app. It shows every secret with its variable, and the whole command, and ignores Enter during its first second. On a locked vault it also takes the master password. If the popup cannot open or does not fit on the screen, the system dialogs ask instead. With `approval password`, polkit still asks for your Linux password.
 
+## Browser extension
+
+The [README](../README.md#fill-logins-in-chromium) shows how to load it. The extension sends the address of the tab to `envault-gui`, which the browser starts as a native messaging host. The window lists the logins that have a website on the same host, each with its vault. It picks none for you when there are several.
+
+- Only an `https` page is filled, and only if the host of a website is exactly the host of the page. `www.example.com` and `example.com` differ, and so does another port. A website without `https://` counts as `https`; an `http://` one never matches.
+- One Allow fills the username and password once. Nothing is remembered, and `blocked` does not stop it: the Allow is the approval.
+- A login whose secrets ask for the master password before showing asks for it here too.
+- With `approval password`, polkit asks for your Linux password after Allow.
+- The extension fills the top page only, not frames, and no TOTP code. If the tab has left the site meanwhile, it fills nothing.
+- The window ends after 10 minutes without an answer.
+
+The package registers the host for Google Chrome and Chromium. Another browser of that family needs a copy of `io.github.thanhbinh1905.envault.json` in its `NativeMessagingHosts` folder.
+
 ## Import from Bitwarden
 
 In Bitwarden, export your vault with the file format `.json`, not `.json (Encrypted)`. Then use **Import from Bitwarden** in the app, or:
@@ -255,7 +268,7 @@ The socket is `envault.sock` in the same folder. `ENVAULT_SOCKET` overrides its 
 - It writes two systemd user units and starts the socket. systemd starts the daemon when a command connects. Outside a desktop session this can fail; then the first `envault import`, `envault set` or `envault restore` does it.
 - The script installer places the [agent skill](../skills/envault/SKILL.md) in `~/.claude/skills` if `~/.claude` exists. It uses `~/.agents/skills` if `~/.agents` or `~/.codex` exists. The skill teaches agents the [`envault axi` commands](#commands-for-agents).
 - The `.deb` places the skill at `/usr/share/envault/SKILL.md` and does not write to home folders.
-- By default, the script installs `~/.local/bin/envault-gui`, a menu entry with its icon, and an autostart entry in `~/.config/autostart` for the tray icon. Use `--headless` to skip the app. This also removes a script-installed app. If the app cannot run and none was installed before, the installer installs only the core and prints a notice. If an app already exists, or you pass `--gui`, an app failure stops the install.
+- By default, the script installs `~/.local/bin/envault-gui`, a menu entry with its icon, an autostart entry in `~/.config/autostart` for the tray icon, the [browser extension](#browser-extension) in `~/.local/share/envault-extension` and its native messaging host for Google Chrome and Chromium. Use `--headless` to skip the app. This also removes a script-installed app. If the app cannot run and none was installed before, the installer installs only the core and prints a notice. If an app already exists, or you pass `--gui`, an app failure stops the install.
 - Use `--remove` to remove a script install, including its systemd units and skill files, without deleting the vault. After removal, sign in through the app or run `envault import`, `envault set`, or `envault restore` to set up the daemon again. Updates do not bring back an autostart entry that you deleted.
 - It names the packages that you still need for the dialogs.
 

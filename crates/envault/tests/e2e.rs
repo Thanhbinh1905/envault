@@ -1135,3 +1135,54 @@ fn a_bitwarden_export_is_imported_once_and_lists_what_it_skips() {
     );
     assert!(!names.contains("example-shop-2"), "{names}");
 }
+
+#[test]
+fn a_login_is_filled_only_for_the_exact_https_host_of_its_websites() {
+    let lab = Lab::new("fill");
+    let password = "copper-river-maple";
+    let item = "item acme/shop --type login --site https://shop.example.com/sign-in";
+    let set = "set acme/shop/PASSWORD --stdin < value";
+    fs::write(lab.home.join("value"), "made-up-password").unwrap();
+    lab.succeeds("set acme/shop/USERNAME", &["ana", password, password]);
+    lab.succeeds(item, &[password]);
+    lab.succeeds(set, &[]);
+
+    let ask = |request: Request| {
+        let socket = lab.home.join(".local/share/envault/envault.sock");
+        let mut stream = UnixStream::connect(socket).unwrap();
+        ipc::send(&mut stream, &request, &[]).unwrap();
+        ipc::receive::<Reply>(&mut stream).unwrap().0
+    };
+    let logins = |url: &str| ask(Request::Logins { url: url.into() });
+    let fill = |url: &str| {
+        ask(Request::Fill {
+            prefix: "acme/shop".into(),
+            url: url.into(),
+        })
+    };
+
+    let Reply::Logins(found) = logins("https://shop.example.com/account?next=1") else {
+        panic!("no logins");
+    };
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].username.as_str(), "ana");
+    for other in [
+        "https://example.com/",
+        "https://www.shop.example.com/",
+        "https://shop.example.com.evil.test/",
+        "https://shop.example.com@evil.test/",
+        "https://shop.example.com:8443/",
+    ] {
+        assert!(matches!(logins(other), Reply::Logins(found) if found.is_empty()));
+        assert!(matches!(fill(other), Reply::Failed(_)), "{other}");
+    }
+    assert!(matches!(
+        logins("http://shop.example.com/"),
+        Reply::Failed(_)
+    ));
+    let Reply::Values(values) = fill("https://SHOP.example.com:443/") else {
+        panic!("not filled");
+    };
+    assert_eq!(values.len(), 2);
+    assert_eq!(values[1].1.as_str(), "made-up-password");
+}

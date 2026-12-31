@@ -1,0 +1,30 @@
+{
+  "manifest_version": 3,
+  "name": "envault",
+  "version": "0.4.0",
+  "description": "Fill a login from envault after you allow it in an envault window",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAlaRsBe0312W5BW7NPh14/4qxoMAK5jshu3qYa1Cp547kkTv7GRNwX7SjWxxrwP/xbu6Q2H+Kx5Xky7j4oUcVZ1icmPSi1xh+pkV6KuBatJJFW6ePl7a7VkD6hZ2vvCdZn4Vq7OKkmlOBFWWTl7rCao9mrrMjn7QwWp3mDDhAe6NQLNQYJrDQj3htZGN6Po3UTRwOieIvqe1Ywk5U2fsEmYDR020NKMMJWKjiiALsv7br/ge+QAs3aXQ0bUeJ7+rL6rcK1gmNYSbC8hlG/GQB5l/XTEUwrRTQFKL1xXmCoLKf8YdMpYmvTFLu/VQwFD069SmhfKHwM+L770mr1hnzdQIDAQAB",
+  "minimum_chrome_version": "127",
+  "permissions": [
+    "activeTab",
+    "scripting",
+    "nativeMessaging"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "icons": {
+    "128": "icon.png"
+  },
+  "action": {
+    "default_icon": "icon.png",
+    "default_title": "Fill a login from envault"
+  },
+  "commands": {
+    "_execute_action": {
+      "suggested_key": {
+        "default": "Alt+Shift+L"
+      }
+    }
+  }
+}

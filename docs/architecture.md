@@ -50,6 +50,12 @@ If a dialog cannot open, the request keeps waiting for `envault approve` in a te
 
 With `approval password`, `pkcheck` replaces the `zenity` dialog. polkit asks for the Linux password, and envault gets only yes or no. If polkit cannot ask, the request is denied. The setting is inside the vault, so on a locked vault the popup of the app, or `zenity` and `pinentry`, comes first.
 
+## A fill from the browser
+
+The extension has no key and no value of its own. On a click it sends `{"url": ...}` to `envault-gui`, which Chromium starts as a native messaging host. That process shows the window, asks the daemon for `Logins` of the URL and, after Allow, sends `Fill` with the picked prefix. The daemon matches the host again, so a client cannot get a login for another site, and returns `USERNAME` and `PASSWORD` to that one request. The host writes them to the browser and exits. The extension puts them into the page only if the tab is still on that host.
+
+The daemon keeps no state for a fill. It does not authenticate the window: any program of your user can send `Fill`, just as it can answer a `run` request, which the [known limits](../README.md#known-limits) cover.
+
 ## Processes and systemd
 
 The installer writes `envault.socket` and `envault.service` to `~/.config/systemd/user` and enables the socket. If the socket is not enabled, the first `import`, `set` or `restore` does the same. systemd listens on the socket and starts the daemon at the first connection. Clients never start it.
@@ -123,6 +129,7 @@ The app is in `crates/envault-gui/src`. It uses the core as a library:
 | `window.rs`, `tree.rs`, `secret.rs`, `item.rs`, `settings.rs` | The list, the dialogs of a secret and of an item, and the settings |
 | `bitwarden.rs` | Import from Bitwarden |
 | `popup.rs` | The approval popup, which runs as its own process |
+| `fill.rs` | The native messaging host of the browser extension in `extension/`, and its window |
 | `daemon.rs`, `kit.rs` | Requests to the daemon, and shared widgets with the style in `data/` |
 
 `tests/e2e.rs` runs the built binary with a socket from `systemd-socket-activate` and stand-ins for the desktop tools.

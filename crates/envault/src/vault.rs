@@ -18,7 +18,7 @@ use crate::{
     dotenv,
     error::{Error, Result},
     files,
-    ipc::{Need, Reply, Request, Secret, State, SyncState, show_command, to_json},
+    ipc::{Login, Need, Reply, Request, Secret, State, SyncState, show_command, to_json},
     mapping::{Entry as Wanted, Mapping},
     popup::Popup,
     seal,
@@ -323,6 +323,47 @@ struct Open {
 }
 
 impl Open {
+    /// The local vault, then the server vaults that are open.
+    fn contents(&self) -> impl Iterator<Item = &Content> {
+        let servers = self.servers.values();
+        let servers = servers.filter_map(|view| view.content.as_ref());
+        std::iter::once(&self.content).chain(servers.map(|content| &**content))
+    }
+
+    /// The login items with a website on this host and a value to fill.
+    fn logins(&self, host: &str) -> Vec<Login> {
+        let mut logins = Vec::new();
+        for content in self.contents() {
+            let on_host = |item: &Item| {
+                item.sites
+                    .iter()
+                    .any(|one| site(one).as_deref() == Some(host))
+            };
+            let items = content.items.iter();
+            for (prefix, item) in
+                items.filter(|(_, item)| item.kind == ItemType::Login && on_host(item))
+            {
+                let field = |field: &str| content.secrets.get(&format!("{prefix}/{field}"));
+                let (username, password) = (field("USERNAME"), field("PASSWORD"));
+                if username.is_none() && password.is_none() {
+                    continue;
+                }
+                logins.push(Login {
+                    prefix: prefix.clone(),
+                    title: item.title.clone(),
+                    username: username
+                        .map(|entry| entry.value.clone())
+                        .unwrap_or_default(),
+                    reprompt: [username, password]
+                        .into_iter()
+                        .flatten()
+                        .any(|entry| entry.reprompt),
+                });
+            }
+        }
+        logins
+    }
+
     fn secrets(&self) -> impl Iterator<Item = (&String, &Entry)> {
         self.content.secrets.iter().chain(
             self.servers
@@ -469,6 +510,8 @@ impl Vault {
                 password,
                 new_password,
             } => self.import(secrets, prefix_is_chosen, password, new_password),
+            Request::Logins { url } => self.logins(&url),
+            Request::Fill { prefix, url } => self.fill(&prefix, &url),
             Request::Approvals => self.approvals(),
             Request::Revoke { name } => self.revoke(&name),
             Request::Start { .. }
@@ -559,16 +602,37 @@ impl Vault {
     /// The records are as private as the blocked names, so reading them asks for the password.
     fn items(&mut self, password: Option<Secret>) -> Outcome {
         let open = self.authorized(password, Need::Password)?;
-        let servers = open.servers.values();
-        let servers = servers.filter_map(|view| view.content.as_ref());
-        let contents = std::iter::once(&open.content).chain(servers.map(|content| &**content));
         let (mut items, mut reprompt) = (BTreeMap::new(), BTreeSet::new());
-        for content in contents {
+        for content in open.contents() {
             items.extend(content.items.clone());
             let marked = content.secrets.iter().filter(|(_, entry)| entry.reprompt);
             reprompt.extend(marked.map(|(name, _)| name.clone()));
         }
         Ok(Reply::Items { items, reprompt })
+    }
+
+    fn logins(&mut self, url: &str) -> Outcome {
+        let host = page(url)?;
+        Ok(Reply::Logins(self.existing()?.logins(&host)))
+    }
+
+    /// Hands out the fields of one login, and only for a page of its websites.
+    fn fill(&mut self, prefix: &str, url: &str) -> Outcome {
+        let host = page(url)?;
+        let open = self.existing()?;
+        if !open
+            .logins(&host)
+            .iter()
+            .any(|login| login.prefix == prefix)
+        {
+            return Err(Error::needs_fix(format!("{prefix} is not a login of {host}")).into());
+        }
+        let fields = ["USERNAME", "PASSWORD"].into_iter();
+        let values = fields.filter_map(|field| {
+            let entry = open.entry(&format!("{prefix}/{field}"))?;
+            Some((field.to_owned(), entry.value.clone()))
+        });
+        Ok(Reply::Values(values.collect()))
     }
 
     fn save_item(
@@ -1203,6 +1267,25 @@ impl Approvals {
             .retain(|next| now().saturating_sub(next.since) < REQUEST_LIFE);
         &mut self.next_runs
     }
+}
+
+/// The host of an `https` address, with its port unless that is 443. A website of an item
+/// without a scheme counts as `https`.
+pub fn site(address: &str) -> Option<String> {
+    let rest = match address.trim().split_once("://") {
+        Some((scheme, rest)) => scheme.eq_ignore_ascii_case("https").then_some(rest)?,
+        None => address.trim(),
+    };
+    let authority = rest.split(['/', '?', '#', '\\']).next()?;
+    let host = authority.rsplit('@').next()?;
+    let host = host.strip_suffix(":443").unwrap_or(host);
+    (!host.is_empty()).then(|| host.to_ascii_lowercase())
+}
+
+/// The host of a page that a login can be filled into.
+pub fn page(url: &str) -> Result<String> {
+    let host = url.starts_with("https://").then(|| site(url)).flatten();
+    host.ok_or_else(|| Error::needs_fix("only https pages can be filled"))
 }
 
 pub fn full_name(name: &str) -> String {

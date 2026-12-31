@@ -5,6 +5,7 @@ mod app;
 mod bitwarden;
 mod connect;
 mod daemon;
+mod fill;
 mod item;
 mod kit;
 mod moving;
@@ -46,6 +47,8 @@ fn main() -> glib::ExitCode {
     let arguments: Vec<_> = env::args().skip(1).collect();
     let arguments: Vec<_> = arguments.iter().map(String::as_str).collect();
     let background = match arguments[..] {
+        // Chromium starts the native messaging host of the extension with its origin.
+        [origin, ..] if origin.starts_with("chrome-extension://") => return fill::run(),
         [] => false,
         ["--background"] => true,
         ["--ask", id] if id.parse::<u64>().is_ok() => return popup::run(id.parse().unwrap_or(0)),
