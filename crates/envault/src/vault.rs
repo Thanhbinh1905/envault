@@ -1283,7 +1283,8 @@ fn masked(username: &str) -> Secret {
 /// The host of an `https` address, with its port unless that is 443. A website of an item
 /// without a scheme counts as `https`.
 pub fn site(address: &str) -> Option<String> {
-    let rest = match address.trim().split_once("://") {
+    let scheme = address.trim().split_once("://");
+    let rest = match scheme.filter(|(scheme, _)| !scheme.contains(['/', '?', '#'])) {
         Some((scheme, rest)) => scheme.eq_ignore_ascii_case("https").then_some(rest)?,
         None => address.trim(),
     };

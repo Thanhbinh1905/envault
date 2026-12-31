@@ -72,13 +72,23 @@ function fill(host, { username, password }) {
   const names = inputs.filter((input) => ['text', 'email', 'tel'].includes(input.type));
   // Another form, such as a newsletter box, is not the sign-in form.
   const near = secret ? names.filter((input) => input.form === secret.form) : names;
-  const marked = near.find((input) => /\b(username|email)\b/.test(input.autocomplete));
-  // The name stands before the password in the same form.
-  const before = secret
-    ? near.findLast((input) => input.compareDocumentPosition(secret) & Node.DOCUMENT_POSITION_FOLLOWING)
-    : names.find((input) => /user|email|login/i.test(`${input.type} ${input.name} ${input.id}`));
+  let name;
+  if (secret) {
+    // The name stands before the password in the same form.
+    name =
+      near.find((input) => /\b(username|email)\b/.test(input.autocomplete)) ??
+      near.findLast((input) => input.compareDocumentPosition(secret) & Node.DOCUMENT_POSITION_FOLLOWING);
+  } else {
+    // Without a password nothing tells the sign-in form apart, so never pick between two.
+    const guesses = names.filter((input) =>
+      /user|email|login/i.test(`${input.type} ${input.name} ${input.id} ${input.autocomplete}`),
+    );
+    name =
+      names.find((input) => /\busername\b/.test(input.autocomplete)) ??
+      (guesses.length === 1 ? guesses[0] : undefined);
+  }
   let filled = false;
-  for (const [input, value] of [[marked ?? before, username], [secret, password]]) {
+  for (const [input, value] of [[name, username], [secret, password]]) {
     if (!input || !value) continue;
     input.focus();
     // Frameworks that track the value see only the setter of the element.
