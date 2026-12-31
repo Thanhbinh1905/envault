@@ -110,14 +110,8 @@ impl Window {
             has_typed: Cell::default(),
             screen: RefCell::default(),
         });
-        let close = Rc::clone(&this);
-        popup::guard_keys(&this.window, &this.focused_at, move || close.close());
-        let close = Rc::clone(&this);
-        this.window.connect_close_request(move |_| {
-            close.close();
-            glib::Propagation::Stop
-        });
         // Enter allows from the list and the password field, not from a focused button.
+        // GTK runs the controller added last first, so the guard below sees each key before this one.
         let keys = gtk::EventControllerKey::new();
         keys.set_propagation_phase(gtk::PropagationPhase::Capture);
         let enter = Rc::clone(&this);
@@ -135,6 +129,13 @@ impl Window {
             glib::Propagation::Stop
         });
         this.window.add_controller(keys);
+        let close = Rc::clone(&this);
+        popup::guard_keys(&this.window, &this.focused_at, move || close.close());
+        let close = Rc::clone(&this);
+        this.window.connect_close_request(move |_| {
+            close.close();
+            glib::Propagation::Stop
+        });
         let late = application.clone();
         glib::timeout_add_local_once(LIFE, move || late.quit());
         // The browser closes the pipe when it no longer waits, for example at its exit.

@@ -74,11 +74,14 @@ install_gui() {
   if [ -n "$had_gui" ] && ! cmp -s "$temp/envault-gui" "$gui"; then restart_gui=yes; fi
   place "$temp/envault-gui" "$gui"
   place "$temp/$id.png" "$data/icons/hicolor/256x256/apps/$id.png"
-  sed "s|/usr/bin/envault-gui|$gui|" "$temp/$id.json" >"$temp/host"
-  place "$temp/host" "$HOME/.config/google-chrome/NativeMessagingHosts/$id.json"
-  place "$temp/host" "$HOME/.config/chromium/NativeMessagingHosts/$id.json"
-  mkdir -p "$data/envault-extension"
-  cp "$temp/extension/"* "$data/envault-extension/"
+  # An app of an earlier release has no browser extension.
+  if [ -f "$temp/$id.json" ]; then
+    sed "s|/usr/bin/envault-gui|$gui|" "$temp/$id.json" >"$temp/host"
+    place "$temp/host" "$HOME/.config/google-chrome/NativeMessagingHosts/$id.json"
+    place "$temp/host" "$HOME/.config/chromium/NativeMessagingHosts/$id.json"
+    mkdir -p "$data/envault-extension"
+    cp "$temp/extension/"* "$data/envault-extension/"
+  fi
   # A running desktop reads new icons only when the theme folder itself changes.
   touch "$data/icons/hicolor"
   sed "s|^Exec=envault-gui|Exec=\"$gui\"|" "$temp/$id.desktop" >"$temp/open"

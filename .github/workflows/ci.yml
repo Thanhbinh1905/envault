@@ -71,8 +71,8 @@ jobs:
         shell: bash
         run: |
           lines=$(find crates/envault-gui/src -name '*.rs' -exec cat {} + | grep -c '[^[:space:]]')
-          echo "$lines lines, ceiling 6447"
-          test "$lines" -le 6447
+          echo "$lines lines, ceiling 6448"
+          test "$lines" -le 6448
       - run: scripts/package.sh
       - name: install the .deb in clean Ubuntu 24.04
         run: |

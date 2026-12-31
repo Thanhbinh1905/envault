@@ -168,7 +168,7 @@ Closing the window leaves the tray icon, which can open the app, lock the vault 
 
 The [README](../README.md#fill-logins-in-chromium) shows how to load it. The extension sends the address of the tab to `envault-gui`, which the browser starts as a native messaging host. The window lists the logins that have a website on the same host, each with its vault. It picks none for you when there are several.
 
-- Only an `https` page is filled, and only if the host of a website is exactly the host of the page. `www.example.com` and `example.com` differ, and so does another port. A website without `https://` counts as `https`; an `http://` one never matches.
+- Only an `https` page is filled, and only if the host of a website is exactly the host of the page. `www.example.com` and `example.com` differ, and so does another port. A website without `https://` counts as `https`; an `http://` one never matches. Write a non-ASCII host in its `xn--` (punycode) form.
 - One Allow fills the username and password once. Nothing is remembered, and `blocked` does not stop it: the Allow is the approval.
 - A login whose secrets ask for the master password before showing asks for it here too.
 - With `approval password`, polkit asks for your Linux password after Allow.
