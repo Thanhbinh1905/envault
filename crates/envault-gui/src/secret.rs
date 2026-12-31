@@ -26,7 +26,8 @@ pub struct Edit {
     /// `None` if only the mode changed, because the stored value can change until the next sign-in.
     value: Option<Secret>,
     mode: Mode,
-    reprompt: bool,
+    /// `None` if the User left the box as it was, because the stored mark can change until the next sign-in.
+    reprompt: Option<bool>,
     /// The server vault that a new secret goes to.
     store: Option<String>,
     chose_mode: bool,
@@ -148,7 +149,9 @@ impl Dialog {
                         this.set_mode(edit.mode);
                         this.chose_mode.set(true);
                     }
-                    this.check.set_active(edit.reprompt);
+                    if let Some(reprompt) = edit.reprompt {
+                        this.check.set_active(reprompt);
+                    }
                     let at = this.vaults.iter().position(|vault| Some(vault) == edit.store.as_ref());
                     this.store.set_selected(at.map_or(0, |at| at as u32 + 1));
                 }
@@ -380,7 +383,9 @@ impl Dialog {
                     if let Some(edit) = edit {
                         this.set_value(edit.value.as_ref());
                         this.set_mode(edit.mode);
-                        this.check.set_active(edit.reprompt);
+                        if let Some(reprompt) = edit.reprompt {
+                            this.check.set_active(reprompt);
+                        }
                         this.value.set_sensitive(true);
                     }
                     this.check.set_sensitive(true);
@@ -396,7 +401,9 @@ impl Dialog {
             if let Some(edit) = edit {
                 this.set_value(edit.value.as_ref());
                 this.set_mode(edit.mode);
-                this.check.set_active(edit.reprompt);
+                if let Some(reprompt) = edit.reprompt {
+                    this.check.set_active(reprompt);
+                }
             }
             this.value.set_sensitive(true);
             this.check.set_sensitive(true);
@@ -464,10 +471,15 @@ impl Dialog {
             name,
             value: self.has_new_value().then(|| kit::text(&self.value)),
             mode: self.mode(),
-            reprompt: self.check.is_active(),
+            reprompt: self.check_change(),
             store: self.chosen_vault().cloned(),
             chose_mode: self.chose_mode.get(),
         })
+    }
+
+    fn check_change(&self) -> Option<bool> {
+        let is_checked = self.check.is_active();
+        (is_checked != self.stored_check).then_some(is_checked)
     }
 
     fn update(&self) {
@@ -543,7 +555,7 @@ impl Dialog {
         // An untouched default stays unsent, so the daemon applies the item it holds now.
         let is_chosen = if is_new { self.chose_mode.get() } else { mode != self.stored_mode };
         let mode = is_chosen.then_some(mode);
-        let reprompt = (self.check.is_active() != self.stored_check).then_some(self.check.is_active());
+        let reprompt = self.check_change();
         let set = |password| Request::Save { name: name.clone(), value: value.clone(), mode, reprompt, password, new_password: None };
         let reply = if is_new { self.app.store_new(set).await? } else { self.app.send(set).await? };
         match reply {

@@ -544,15 +544,14 @@ impl Form {
         if is_emptied(&typed) && (stored.is_none() || !is_emptied(&self.saved.borrow())) {
             return Err(Error::needs_fix(format!("Fill in at least one field of the {}", noun(self.kind))));
         }
-        if stored.is_none() {
-            if self.app.main().is_some_and(|main| main.holds(&prefix)) {
-                return Err(Error::needs_fix(format!("{prefix} already holds secrets. Open it in the list, or choose another name")));
-            }
+        if stored.is_none() && self.app.main().is_some_and(|main| main.holds(&prefix)) {
+            return Err(Error::needs_fix(format!("{prefix} already holds secrets. Open it in the list, or choose another name")));
         }
         let changed = |at: usize| typed[at] != self.saved.borrow()[at];
         if stored.is_none() || changed(TITLE) || changed(SITES) {
-            let sites = typed[SITES].split([' ', ',']).filter(|site| !site.is_empty()).map(str::to_owned);
-            let change = ItemChange { kind: Some(self.kind), title: Some(typed[TITLE].trim().to_owned()), sites: Some(sites.collect()) };
+            // Untouched websites stay as stored, so a title edit cannot rewrite them.
+            let sites = (stored.is_none() || changed(SITES)).then(|| typed[SITES].split_whitespace().map(str::to_owned).collect());
+            let change = ItemChange { kind: Some(self.kind), title: Some(typed[TITLE].trim().to_owned()), sites };
             self.app.send(|password| Request::SaveItem { prefix: prefix.clone(), change, password }).await?;
             // A retry after a failed field saves into this item.
             self.prefix.replace(Some(prefix.clone()));
