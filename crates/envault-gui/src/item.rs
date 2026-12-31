@@ -386,6 +386,9 @@ impl Form {
         self.dialog.set_can_close(!is_changed && !self.is_busy.get());
         self.save.set_sensitive(is_changed && !self.is_busy.get() && self.controls.get_sensitive());
         self.close.set_sensitive(!self.is_busy.get());
+        // The vault keeps the mark on the fields, so a stored item without any has nowhere to keep it.
+        let is_bare = self.prefix.borrow().is_some() && self.inputs[FIELDS..].iter().all(|input| input.text().is_empty());
+        self.check.set_sensitive(!is_bare);
         if self.prefix.borrow().is_some() {
             self.close.set_label(if is_changed { "Discard" } else { "Close" });
         }

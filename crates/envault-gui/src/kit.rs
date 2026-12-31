@@ -242,6 +242,7 @@ pub fn generate_button(entry: &impl IsA<gtk::Editable>, what: &str) -> gtk::Butt
     let button = button("Generate", "ghost");
     set_name(&button, &format!("Generate the {}: 32 letters and digits", what.to_lowercase()));
     let entry = entry.clone().upcast::<gtk::Editable>();
+    entry.bind_property("sensitive", &button, "sensitive").sync_create().build();
     button.connect_clicked(move |_| {
         if let Ok(value) = vault::generate() {
             entry.set_text(&value);
