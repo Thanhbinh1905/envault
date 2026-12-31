@@ -164,6 +164,8 @@ impl Window {
             self.show_message("There is no vault yet", "Open envault and create your vault first.");
             return Ok(());
         }
+        // Waits for the first checks after an unlock, so the list holds what the servers have.
+        let checked = daemon::send(Request::SyncStatus { wait: true }).await?;
         let logins = match daemon::send(Request::Logins { url: self.url.clone() }).await? {
             Reply::Logins(logins) => logins,
             Reply::Need(Need::Unlock) => {
@@ -173,7 +175,7 @@ impl Window {
             }
             _ => return Err(Error::version_mismatch()),
         };
-        let Reply::SyncStatus(vaults) = daemon::send(Request::SyncStatus { wait: true }).await? else {
+        let Reply::SyncStatus(vaults) = checked else {
             return Err(Error::version_mismatch());
         };
         if logins.is_empty() {
