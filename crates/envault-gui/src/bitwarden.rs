@@ -4,10 +4,10 @@ use std::{cell::Cell, fs::File, path::PathBuf, rc::Rc};
 
 use adw::prelude::*;
 use envault::{
-    ipc::{Reply, Request, Secret},
+    ipc::{Reply, Request, Secret, printable},
     vault::bitwarden::{self, Export},
 };
-use gtk::{gio, glib};
+use gtk::{gdk, gio, glib};
 
 use crate::{app::App, daemon, kit, settings, setup};
 
@@ -76,17 +76,67 @@ async fn read(app: &Rc<App>, path: PathBuf, button: gtk::Button, onboarding: Opt
             }
             confirm(app, &name, export, &found, onboarding.is_some());
         }
-        other => {
-            let problem = match other {
-                Err(error) => kit::sentence(&error.message),
-                Ok(_) => "This export holds nothing that envault keeps.".to_owned(),
-            };
-            let alert = kit::alert("Can’t import this file", &problem, "Choose another file");
-            let app_for_retry = Rc::clone(app);
-            alert.connect_response(Some("ok"), move |_, _| choose(&app_for_retry, &button, onboarding.clone()));
-            alert.present(Some(&app.window));
-        }
+        Err(error) => refuse(app, &kit::sentence(&error.message), &[], button, onboarding),
+        Ok((_, found)) => refuse(app, "This export holds nothing that envault keeps.", found.skipped(), button, onboarding),
     }
+}
+
+/// Says why the file cannot be imported, and offers to choose another.
+fn refuse(app: &Rc<App>, problem: &str, skipped: &[(String, String)], button: gtk::Button, onboarding: Option<adw::Dialog>) {
+    let dialog = adw::Dialog::builder().title("Can’t import this file").build();
+    let heading = kit::wrapped("Can’t import this file", "sh");
+    let form = kit::column(16, &[heading.upcast_ref(), kit::wrapped(problem, "").upcast_ref()]);
+    if !skipped.is_empty() {
+        form.append(&skipped_list(skipped));
+    }
+    let cancel = kit::button("Cancel", "ghost");
+    setup::close_on_click(&cancel, &dialog);
+    let again = kit::button("Choose another file", "primary");
+    form.append(&kit::row(8, &[kit::spacer().upcast_ref(), cancel.upcast_ref(), again.upcast_ref()]));
+    let (this, sheet) = (Rc::clone(app), dialog.downgrade());
+    again.connect_clicked(move |_| {
+        if let Some(sheet) = sheet.upgrade() {
+            sheet.force_close();
+        }
+        choose(&this, &button, onboarding.clone());
+    });
+    kit::fill_dialog(&dialog, &form);
+    dialog.set_default_widget(Some(&again));
+    dialog.present(Some(&app.window));
+    again.grab_focus();
+}
+
+/// The names that stay behind, and why, in a box that the keys can scroll.
+fn skipped_list(skipped: &[(String, String)]) -> gtk::Box {
+    let lines: Vec<_> = skipped.iter().map(|(name, reason)| format!("{}: {reason}", printable(name))).collect();
+    let list = kit::wrapped(&lines.join("\n"), "dim");
+    list.set_valign(gtk::Align::Start);
+    // It takes the focus, so that the keys can scroll a long list.
+    let scroller = gtk::ScrolledWindow::builder()
+        .hscrollbar_policy(gtk::PolicyType::Never)
+        .propagate_natural_height(true)
+        .max_content_height(130)
+        .focusable(true)
+        .child(&list)
+        .build();
+    let scroller = kit::class(scroller, "skipped");
+    // GTK scrolls on Ctrl with the arrows only; the arrows alone would leave the list.
+    let keys = gtk::EventControllerKey::new();
+    let adjustment = scroller.vadjustment();
+    keys.connect_key_pressed(move |_, key, _, _| {
+        let by = match key {
+            gdk::Key::Up => -adjustment.step_increment(),
+            gdk::Key::Down => adjustment.step_increment(),
+            gdk::Key::Page_Up => -adjustment.page_increment(),
+            gdk::Key::Page_Down => adjustment.page_increment(),
+            _ => return glib::Propagation::Proceed,
+        };
+        adjustment.set_value(adjustment.value() + by);
+        glib::Propagation::Stop
+    });
+    scroller.add_controller(keys);
+    scroller.update_property(&[gtk::accessible::Property::Label("Skipped")]);
+    kit::column(5, &[kit::label("Skipped", "fl").upcast_ref(), scroller.upcast_ref()])
 }
 
 fn items(count: usize) -> String {
@@ -205,20 +255,7 @@ fn show_result(app: &Rc<App>, to: Option<&str>, reply: Reply) {
         form.append(&kit::wrapped(&summary.join(" "), ""));
     }
     if !skipped.is_empty() {
-        let lines: Vec<_> = skipped.iter().map(|(name, reason)| format!("{}: {reason}", envault::ipc::printable(name))).collect();
-        let list = kit::wrapped(&lines.join("\n"), "dim");
-        list.set_valign(gtk::Align::Start);
-        // It takes the focus, so that the keys can scroll a long list.
-        let scroller = gtk::ScrolledWindow::builder()
-            .hscrollbar_policy(gtk::PolicyType::Never)
-            .propagate_natural_height(true)
-            .max_content_height(130)
-            .focusable(true)
-            .child(&list)
-            .build();
-        let scroller = kit::class(scroller, "skipped");
-        scroller.update_property(&[gtk::accessible::Property::Label("Skipped")]);
-        form.append(&kit::column(5, &[kit::label("Skipped", "fl").upcast_ref(), scroller.upcast_ref()]));
+        form.append(&skipped_list(&skipped));
     }
     let steps: &[&str] = if to.is_some() {
         &["On another computer connected to this server, open a few of these secrets."]

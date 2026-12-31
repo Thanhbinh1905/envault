@@ -109,6 +109,10 @@ impl Export {
     pub fn is_empty(&self) -> bool {
         self.entries.is_empty()
     }
+
+    pub fn skipped(&self) -> &[(String, String)] {
+        &self.skipped
+    }
 }
 
 /// Reads an export without keeping more of it than envault stores.

@@ -177,7 +177,7 @@ With a server vault connected, envault asks which vault gets the items; `--to <v
 - A login becomes an [item](#items) with `USERNAME`, `PASSWORD`, `TOTP`, its websites, its notes as `NOTE` and each custom field under its name. Secure notes and SSH keys become items of their type. A folder becomes the start of the name, such as `work/example-shop`.
 - Logins and notes start [blocked](#blocked-secrets).
 - Cards, identities, items in the trash, items without values and passkeys are not imported. The result lists them.
-- Importing again adds nothing twice. An item that you changed in either place keeps the values in envault, and the result lists it.
+- Importing again leaves unchanged items alone. An item with another password or other values keeps those in envault, and the result lists it. If its name or username changed in either place, it comes in as a second item.
 
 Before you rely on envault:
 
