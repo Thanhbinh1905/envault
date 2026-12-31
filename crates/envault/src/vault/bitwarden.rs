@@ -14,8 +14,9 @@ use crate::{
     ipc::{Reply, Secret},
 };
 
-/// Keeps the request that carries the export below the size limit of a message.
 const MAX_EXPORT_BYTES: usize = 6 * 1024 * 1024;
+/// The export travels inside a message of at most 8 MiB, with room for the rest of it.
+const MAX_SENT_BYTES: usize = 8 * 1024 * 1024 - 64 * 1024;
 
 const HOW_TO_EXPORT: &str =
     "In Bitwarden, choose Export vault with the file format .json, not .json (Encrypted).";
@@ -127,6 +128,11 @@ pub fn read(source: impl Read) -> Result<(Secret, Export)> {
     let text = std::str::from_utf8(&bytes).map_err(|_| not_an_export())?;
     let text = Zeroizing::new(text.trim_start_matches('\u{feff}').to_owned());
     let export = parse(&text)?;
+    // Each of these takes two bytes in the message.
+    let is_escaped = |byte: &u8| matches!(byte, b'"' | b'\\' | b'\n' | b'\r' | b'\t');
+    if text.len() + text.bytes().filter(is_escaped).count() > MAX_SENT_BYTES {
+        return Err(Error::needs_fix("the export is too large to import"));
+    }
     Ok((text, export))
 }
 
